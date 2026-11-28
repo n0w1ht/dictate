@@ -9,6 +9,11 @@
 (require 'ert)
 (require 'dictate)
 
+;; Tests play no sounds, and leave your dictionary and corrections alone.
+(setq dictate-command-feedback nil
+      dictate-dictionary nil
+      dictate-corrections-file "/nonexistent/dictate/corrections.eld")
+
 (defconst dictate-test--dshow-new
   "[dshow @ 000001] \"Integrated Webcam\" (video)
 [dshow @ 000001]   Alternative name \"@device_pnp_\\\\?\\usb#vid\"
@@ -374,6 +379,89 @@ Source #80
         (dictate--insert "New line." session)
         (dictate--insert "Two." session))
       (should (equal (car kill-ring) "One.\nTwo.")))))
+
+(ert-deftest dictate-test-parse-rest-commands ()
+  (let ((dictate-commands (cons '("add a task" ignore rest) dictate-commands)))
+    (should (equal (dictate--parse-commands "Add a task, call the pharmacy.")
+                   '((rest "add a task" ignore "call the pharmacy"))))
+    (should (equal (dictate--parse-commands "Add a task. Call the pharmacy?")
+                   '((rest "add a task" ignore "Call the pharmacy?"))))
+    ;; On its own, or not at the start, the words are just text.
+    (should (equal (dictate--parse-commands "Add a task.") '("Add a task.")))
+    (should (equal (dictate--parse-commands "Then add a task for it.")
+                   '("Then add a task for it.")))
+    ;; Commands found anywhere are left in the text for the function.
+    (should (equal (dictate--parse-commands "Add a task new line here")
+                   '((rest "add a task" ignore "new line here"))))))
+
+(ert-deftest dictate-test-rest-command ()
+  (let* ((got nil)
+         (dictate-commands
+          (cons (list "look up" (lambda (s) (push (cons s (current-buffer)) got)) 'rest)
+                dictate-commands))
+         ;; It runs where you are, not where dictation types.
+         (here (window-buffer (selected-window))))
+    (with-temp-buffer
+      (insert "Notes:")
+      (let ((session (dictate-test--session (point-max) :live t)))
+        (dictate--insert "Look up apixaban dosing." session)
+        (should (equal got (list (cons "apixaban dosing" here))))
+        (should (equal (buffer-string) "Notes:"))
+        (dictate--insert "The heart pumps." session)
+        (should (equal (buffer-string) "Notes: The heart pumps."))))))
+
+(ert-deftest dictate-test-rest-command-error ()
+  (let ((dictate-commands (cons (list "look up" (lambda (_) (error "Offline")) 'rest)
+                                dictate-commands)))
+    (with-temp-buffer
+      (let ((session (dictate-test--session 1 :live t)))
+        (dictate--insert "Look up troponin." session)
+        (dictate--insert "Still typing." session)
+        (should (equal (buffer-string) "Still typing."))))))
+
+(ert-deftest dictate-test-mark-here ()
+  (let ((old (generate-new-buffer "dictate-old"))
+        (new (generate-new-buffer "dictate-new")))
+    (unwind-protect
+        (save-window-excursion
+          (with-current-buffer old (insert "Old."))
+          (with-current-buffer new (insert "Before after"))
+          (let ((session (with-current-buffer old
+                           (dictate-test--session (point-max) :live t))))
+            (dictate--insert "Kept here." session)
+            ;; The user moves to another buffer and says "voice mark".
+            (set-window-buffer (selected-window) new)
+            (set-window-point (selected-window) 8)
+            (dictate--insert "Voice mark." session)
+            (dictate--insert "in between" session)
+            (should (equal (with-current-buffer old (buffer-string)) "Old. Kept here."))
+            (should (equal (with-current-buffer new (buffer-string))
+                           "Before in between after"))
+            ;; Typed from the keyboard, between phrases.
+            (with-current-buffer new (goto-char (point-max)))
+            (set-window-point (selected-window) (with-current-buffer new (point-max)))
+            (let ((dictate--recording session))
+              (with-current-buffer new (dictate-mark-here))
+              ;; Other buffers' mode lines say where the text goes.
+              (with-current-buffer old
+                (should (string-match-p "→ dictate-new" (dictate--mode-line-string))))
+              (with-current-buffer new
+                (should-not (string-match-p "→" (dictate--mode-line-string)))))
+            (dictate--insert "The end." session)
+            (should (equal (with-current-buffer new (buffer-string))
+                           "Before in between after the end."))
+            ;; "Delete that" still goes back phrase by phrase.
+            (dictate--insert "Delete that." session)
+            (should (equal (with-current-buffer new (buffer-string))
+                           "Before in between after"))))
+      (kill-buffer old)
+      (kill-buffer new))))
+
+(ert-deftest dictate-test-mark-here-not-dictating ()
+  (let ((dictate--recording nil))
+    (should-error (dictate-mark-here) :type 'user-error))
+  (let ((dictate--recording (dictate--session-create :meeting t :marker (point-marker))))
+    (should-error (dictate-mark-here) :type 'user-error)))
 
 (ert-deftest dictate-test-find-program-and-model ()
   (let* ((dir (make-temp-file "dictate-nemo" t))
@@ -764,6 +852,188 @@ Each call appends its arguments and the WAV length to DIR/calls."
           (should (= dictate--jobs 0)))
       (delete-directory dir t))))
 
+(ert-deftest dictate-test-transcript-file ()
+  (should (equal (dictate--transcript-file "/v/talk.mkv" "text") "/v/talk.txt"))
+  (should (equal (dictate--transcript-file "/v/talk.mkv" "srt") "/v/talk.srt"))
+  (should (equal (dictate--transcript-file "/v/a.b.webm" "vtt") "/v/a.b.vtt")))
+
+(ert-deftest dictate-test-correct-transcript ()
+  (let* ((dir (make-temp-file "dictate-srt" t))
+         (srt (expand-file-name "t.srt" dir))
+         (dictate-corrections '(("smart b one" . "SMARCB1") ("um" . "")))
+         (dictate-corrections-file (expand-file-name "none.eld" dir))
+         (dictate--file-corrections nil))
+    (unwind-protect
+        (progn
+          (with-temp-file srt
+            (insert "1\n00:00:01,000 --> 00:00:03,000\n"
+                    "Um, the protein for smart B one\nis lost.\n\n"
+                    "2\n00:00:03,000 --> 00:00:04,500\nOkay.\n"))
+          (dictate--correct-transcript srt)
+          (should (equal (with-temp-buffer (insert-file-contents srt) (buffer-string))
+                         (concat "1\n00:00:01,000 --> 00:00:03,000\n"
+                                 ", the protein for SMARCB1\nis lost.\n\n"
+                                 "2\n00:00:03,000 --> 00:00:04,500\nOkay.\n"))))
+      (delete-directory dir t))))
+
+(ert-deftest dictate-test-transcribe-file ()
+  (skip-unless (executable-find "ffmpeg"))
+  (let* ((dir (make-temp-file "dictate-file" t))
+         (exe (expand-file-name "nemo-speech" dir))
+         (video (expand-file-name "talk.mkv" dir))
+         (dictate-program exe)
+         (dictate-model (expand-file-name "orukeet.gguf" dir))
+         (dictate-language "en")
+         (dictate-punctuation 'spoken)
+         (dictate-device nil)
+         (dictate-vocabulary nil)
+         (dictate-extra-args nil)
+         (dictate-file-format "srt")
+         (dictate-corrections '(("troponine" . "troponin")))
+         (dictate-corrections-file (expand-file-name "none.eld" dir))
+         (dictate--file-corrections nil)
+         (dictate--jobs 0)
+         (srt (expand-file-name "talk.srt" dir)))
+    (unwind-protect
+        (progn
+          ;; It writes the transcript where --output says, and logs its arguments.
+          (with-temp-file exe
+            (insert "#!/bin/sh\n"
+                    "echo \"$*\" > " (shell-quote-argument (expand-file-name "args" dir)) "\n"
+                    "[ \"$1\" = transcribe ] || exit 2\n"
+                    "ffprobe -v error -show_entries stream=sample_rate,channels"
+                    " -of csv=p=0 \"$2\" > " (shell-quote-argument (expand-file-name "probe" dir))
+                    " || exit 3\n"
+                    "while [ \"$1\" != --output ]; do shift; done\n"
+                    "printf '1\\n00:00:00,000 --> 00:00:02,000\\nThe troponine is up.\\n' > \"$2\"\n"))
+          (set-file-modes exe #o755)
+          (write-region "" nil dictate-model)
+          (call-process "ffmpeg" nil nil nil "-v" "error" "-f" "lavfi" "-i"
+                        "sine=frequency=440:duration=2" "-f" "lavfi" "-i"
+                        "color=c=black:s=64x64:d=2" "-ac" "2" "-ar" "44100" video)
+          (dictate-transcribe-file video)
+          (should (= dictate--jobs 1))
+          (should (dictate-test--wait (lambda () (= dictate--jobs 0)) 20))
+          (should (equal (with-temp-buffer (insert-file-contents srt) (buffer-string))
+                         "1\n00:00:00,000 --> 00:00:02,000\nThe troponin is up.\n"))
+          ;; The model punctuates a whole recording; the WAV is 16 kHz mono.
+          (let ((args (with-temp-buffer
+                        (insert-file-contents (expand-file-name "args" dir))
+                        (buffer-string))))
+            (should-not (string-match-p "--no-punctuation" args))
+            (should (string-match-p (concat "--format srt --output " (regexp-quote srt)) args)))
+          (should (equal (string-trim (with-temp-buffer
+                                        (insert-file-contents (expand-file-name "probe" dir))
+                                        (buffer-string)))
+                         "16000,1"))
+          (should-not (directory-files temporary-file-directory nil "\\`dictate-file-.*\\.wav\\'"))
+          (when-let ((buffer (find-buffer-visiting srt))) (kill-buffer buffer))
+          ;; A file ffmpeg cannot read is reported, and the count goes back.
+          (write-region "not a video" nil video)
+          (dictate-transcribe-file video)
+          (should (dictate-test--wait (lambda () (= dictate--jobs 0)) 20))
+          (should-error (dictate-transcribe-file video "pdf") :type 'user-error))
+      (when-let ((buffer (find-buffer-visiting srt))) (kill-buffer buffer))
+      (delete-directory dir t))))
+
+(ert-deftest dictate-test-meeting ()
+  ;; Two files stand for the speakers and the microphone.  What is said
+  ;; is typed as it is: "new line" and "stop dictating" are not commands.
+  (skip-unless (executable-find "ffmpeg"))
+  (dictate-test--with-setup "We start with the new line of drugs.|Then stop dictating notes."
+    (let* ((dictate-live nil)           ; a meeting is live all the same
+           (dictate-live-pause 0.7)
+           (dictate-sentence-pause 1.5)
+           (dictate-live-min-speech 0.3)
+           (dictate-live-sensitivity 3.0)
+           (dictate-live-min-level 150)
+           (dictate-meeting-speakers nil)
+           (them (expand-file-name "them.wav" dir))
+           (me (expand-file-name "me.wav" dir))
+           (dictate-meeting-input-args
+            (list "-re" "-i" them "-re" "-i" me "-filter_complex"
+                  "amix=inputs=2:duration=longest:normalize=0,highpass=f=100")))
+      (call-process "ffmpeg" nil nil nil "-v" "error" "-f" "lavfi" "-i"
+                    "aevalsrc=0.15*sin(2*PI*440*t)*between(t\\,1\\,2.5)+0.002*random(0):s=16000:d=12"
+                    them)
+      (call-process "ffmpeg" nil nil nil "-v" "error" "-f" "lavfi" "-i"
+                    "aevalsrc=0.15*sin(2*PI*330*t)*between(t\\,3.7\\,5.2)+0.002*random(0):s=16000:d=12"
+                    me)
+      (with-temp-buffer
+        (dictate-meeting)
+        (should (dictate--session-meeting dictate--recording))
+        (should (string-match-p "Meeting" (dictate--mode-line-string)))
+        (let ((process (dictate--session-process dictate--recording)))
+          (should (dictate-test--wait
+                   (lambda () (string-match-p "drugs" (buffer-string))) 6))
+          (should (dictate-test--wait
+                   (lambda () (string-match-p "notes" (buffer-string))) 8))
+          (should dictate--recording)  ; "stop dictating" did not stop it
+          (dictate-meeting)
+          (should (dictate-test--wait (lambda () (not (process-live-p process))) 10)))
+        (should (equal (buffer-string)
+                       "We start with the new line of drugs then stop dictating notes."))
+        ;; The microphone's own filter is not added to the meeting's.
+        (should-not (member "-af" (process-command
+                                   (dictate--session-process dictate--last-session))))))))
+
+(ert-deftest dictate-test-meeting-speakers ()
+  ;; After the meeting the whole recording is transcribed again with who
+  ;; speaks, and replaces the live text; text changed meanwhile is kept.
+  (skip-unless (executable-find "ffmpeg"))
+  (dictate-test--with-setup "unused"
+    (let* ((dictate-live-pause 0.7)
+           (dictate-sentence-pause 1.5)
+           (dictate-live-min-speech 0.3)
+           (dictate-live-sensitivity 3.0)
+           (dictate-live-min-level 150)
+           (dictate-meeting-speakers t)
+           (dictate-corrections '(("pulmonery" . "pulmonary")))
+           (talk (expand-file-name "talk.wav" dir))
+           (dictate-meeting-input-args (list "-re" "-i" talk)))
+      ;; A phrase is typed live; the --diarize pass writes two speakers,
+      ;; with its arguments logged.
+      (with-temp-file dictate-program
+        (insert "#!/bin/sh\n"
+                "case \"$*\" in *--diarize*)\n"
+                "  echo \"$*\" > " (shell-quote-argument (expand-file-name "diarize" dir)) "\n"
+                "  ffprobe -v error -show_entries format=duration -of csv=p=0 \"$2\" >> "
+                (shell-quote-argument (expand-file-name "diarize" dir)) " || exit 3\n"
+                "  while [ \"$1\" != --output ]; do shift; done\n"
+                "  printf 'Speaker 1: Is it pulmonery?\\n\\nSpeaker 2: Yes.\\n' > \"$2\" ;;\n"
+                "*) echo 'Is it pulmonary? Yes.' ;;\n"
+                "esac\n"))
+      (call-process "ffmpeg" nil nil nil "-v" "error" "-f" "lavfi" "-i"
+                    "aevalsrc=0.15*sin(2*PI*440*t)*between(t\\,1\\,2.5)+0.002*random(0):s=16000:d=4"
+                    talk)
+      (dolist (edit '(nil t))
+        (with-temp-buffer
+          (insert "Notes:")
+          (dictate-meeting)
+          (should (dictate-test--wait
+                   (lambda () (string-match-p "Yes" (buffer-string))) 8))
+          (when edit                    ; inside the meeting's text
+            (goto-char (point-min)) (search-forward "Is") (replace-match "Was"))
+          (should (dictate-test--wait (lambda () (null dictate--recording)) 10))
+          (should (dictate-test--wait
+                   (lambda () (string-match-p "Speaker 2" (buffer-string))) 20))
+          (should (dictate-test--wait (lambda () (= dictate--jobs 0)) 10))
+          (should (equal (buffer-string)
+                         (if edit
+                             (concat "Notes: Was it pulmonary? Yes.\n\n"
+                                     "Speaker 1: Is it pulmonary?\n\nSpeaker 2: Yes.")
+                           (concat "Notes: Speaker 1: Is it pulmonary?\n\n"
+                                   "Speaker 2: Yes."))))
+          ;; The whole meeting, all 4 seconds, went to the --diarize pass.
+          (let ((log (with-temp-buffer
+                       (insert-file-contents (expand-file-name "diarize" dir))
+                       (buffer-string))))
+            (should (string-match-p "--format text" log))
+            (should (string-match "\n\\([0-9.]+\\)" log))
+            (should (> (string-to-number (match-string 1 log)) 3.5)))
+          ;; The meeting's audio is gone.
+          (should-not (directory-files (dictate--audio-directory) nil "\\`meeting-")))))))
+
 (ert-deftest dictate-test-cancel ()
   (skip-unless (executable-find "ffmpeg"))
   (dictate-test--with-setup "Should not appear."
@@ -791,6 +1061,84 @@ Each call appends its arguments and the WAV length to DIR/calls."
           (should (= dictate--jobs 0)))))))
 
 ;;;; Corrections, replay, transcribing again, languages
+
+(ert-deftest dictate-test-vocabulary-from-corrections ()
+  (let ((dictate-vocabulary '("Takotsubo" "troponin"))
+        (dictate-corrections '(("troponine" . "troponin") ("kama" . ",")
+                               ("um" . "") ("e c g" . "ECG")))
+        (dictate--file-corrections nil))
+    (should (equal (dictate--vocabulary) '("Takotsubo" "troponin" "ECG")))
+    (let ((dictate-vocabulary-from-corrections nil))
+      (should (equal (dictate--vocabulary) '("Takotsubo" "troponin"))))))
+
+(ert-deftest dictate-test-words ()
+  (should (equal (dictate--words "Takotsubo's apixaban, ECG 5 mg x") '("Takotsubo's" "apixaban" "ECG" "mg")))
+  (should (equal (dictate--words ", ") nil)))
+
+(ert-deftest dictate-test-dictionary-word-list ()
+  (let* ((dir (make-temp-file "dictate-dict" t))
+         (dictate-dictionary (expand-file-name "enchant/en_CA.dic" dir))
+         (dictate-corrections nil)
+         (dictate-corrections-file (expand-file-name "corrections.eld" dir))
+         (dictate--file-corrections nil))
+    (unwind-protect
+        (with-temp-buffer
+          (dictate-correct "a pick a band" "apixaban")
+          (dictate-correct "taco tsubo" "Takotsubo apixaban")
+          (dictate-correct "kama" ",")
+          (with-temp-buffer
+            (insert-file-contents dictate-dictionary)
+            (should (equal (buffer-string) "apixaban\nTakotsubo\n"))))
+      (delete-directory dir t))))
+
+(ert-deftest dictate-test-dictionary-ispell ()
+  ;; Only words the spell checker does not know are added.
+  (skip-unless (executable-find "aspell"))
+  (require 'ispell)
+  (let* ((dir (make-temp-file "dictate-ispell" t))
+         (pdict (expand-file-name "pws" dir))
+         (ispell-program-name "aspell")
+         (ispell-personal-dictionary pdict)
+         (ispell-local-dictionary nil)
+         (ispell-dictionary "en"))
+    (unwind-protect
+        (progn
+          (should (equal (dictate--add-to-ispell '("Takotsubo" "pharmacy" "apixaban"))
+                         '("Takotsubo" "apixaban")))
+          ;; aspell saves the dictionary in its own time.
+          (dictate-test--wait (lambda () (file-exists-p pdict)) 5)
+          (with-temp-buffer
+            (insert-file-contents pdict)
+            (should (string-match-p "^Takotsubo$" (buffer-string)))
+            (should (string-match-p "^apixaban$" (buffer-string)))
+            (should-not (string-match-p "pharmacy" (buffer-string)))))
+      (ispell-kill-ispell t)
+      (delete-directory dir t))))
+
+(ert-deftest dictate-test-feedback ()
+  (let ((heard nil))
+    (let ((dictate-command-feedback (lambda (result) (push result heard)))
+          (dictate-commands (append '(("look up" ignore rest)
+                                      ("fail" (lambda (_) (error "No")) rest))
+                                    dictate-commands)))
+      (with-temp-buffer
+        (let ((session (dictate-test--session 1 :live t)))
+          (dictate--insert "Look up troponin." session)
+          (dictate--insert "Fail now." session)
+          (dictate--insert "Voice mark." session)
+          (dictate--insert "New line." session))))
+    ;; New line is seen where you type, so it makes no sound.
+    (should (equal heard '(done failed done))))
+  ;; A tone is ffplay's, with the play arguments.
+  (let ((dictate-command-feedback 'tone)
+        (dictate-play-program "ffplay")
+        (command nil))
+    (cl-letf (((symbol-function 'executable-find) (lambda (p) (concat "/usr/bin/" p)))
+              ((symbol-function 'make-process)
+               (lambda (&rest args) (setq command (plist-get args :command)))))
+      (dictate--feedback 'failed)
+      (should (equal command (append '("/usr/bin/ffplay") dictate-play-args
+                                     '("-f" "lavfi" "sine=frequency=220:duration=0.25")))))))
 
 (ert-deftest dictate-test-corrections ()
   (let ((dictate-corrections '(("troponine" . "troponin")

@@ -1,0 +1,990 @@
+This is dictate.info, produced by makeinfo version 7.1.1 from
+dictate.texi.
+
+The manual for dictate.el, offline voice typing in Emacs with ffmpeg,
+NeMo-Speech and the Orukeet model.
+INFO-DIR-SECTION Emacs
+START-INFO-DIR-ENTRY
+* dictate: (dictate).           Offline voice typing, transcripts and meetings.
+END-INFO-DIR-ENTRY
+
+
+File: dictate.info,  Node: Top,  Next: Overview,  Up: (dir)
+
+dictate
+*******
+
+Press ‘C-c v’, speak, and the words are typed where the cursor was,
+phrase by phrase, each time you pause.  It all runs on your own
+computer: ffmpeg records the microphone and NeMo-Speech turns each
+phrase into text with the Orukeet model.  No account, no API key, no
+internet.
+
+   Open this manual with ‘C-h R dictate <RET>’ or ‘M-x dictate-manual’.
+In it, ‘i’ looks a key, command, setting or topic up in the index, and
+‘s’ searches the text.
+
+* Menu:
+
+* Overview::                    What it does and how.
+* Installing::                  ffmpeg, NeMo-Speech, the model, your init file.
+* Dictating::                   Starting, stopping, where the text goes.
+* Typing and dictating at once::  Moving where dictation types.
+* Voice commands::              New line, delete that, punctuation, your own.
+* Fixing what it gets wrong::   Corrections, replay, vocabulary, dictionary.
+* Several languages::           Switching language between phrases.
+* Transcribing a file::         Videos and recordings to text or subtitles.
+* Transcribing a meeting::      Calls as they go on, and who spoke.
+* Your own steps::              Changing each phrase, hooks.
+* Settings::                    Every option in one place.
+* Troubleshooting::             When something doesn't work.
+* Key Index::
+* Concept Index::
+
+
+File: dictate.info,  Node: Overview,  Next: Installing,  Prev: Top,  Up: Top
+
+1 Overview
+**********
+
+While you dictate, ffmpeg records the microphone and sends the sound to
+Emacs.  Emacs listens for pauses: when you have been quiet for 0.7
+seconds (‘dictate-live-pause’), what you said since the last pause is a
+“phrase”.  The phrase is written to a temporary WAV file and transcribed
+by ‘nemo-speech’, while you go on speaking.  Its text is then corrected,
+checked for spoken commands, fitted to the text around it, and typed.
+
+   Orukeet writes capitals and punctuation itself and knows 25 European
+languages.  On a graphics card a phrase takes well under a second; on
+the processor, a little longer.
+
+   Besides dictation, the same pieces transcribe video and audio files
+(*note Transcribing a file::) and calls as they happen (*note
+Transcribing a meeting::).
+
+
+File: dictate.info,  Node: Installing,  Next: Dictating,  Prev: Overview,  Up: Top
+
+2 Installing
+************
+
+  1. Install ffmpeg (which records the microphone) with your package
+     manager.  On Windows run ‘winget install Gyan.FFmpeg’, then restart
+     Emacs so that it sees the new ‘PATH’.
+
+  2. On Windows, let desktop apps use the microphone: Settings > Privacy
+     & security > Microphone > _Let desktop apps access your
+     microphone_.  Without it ffmpeg records silence.
+
+  3. Download a release of NeMo-Speech
+     (<https://github.com/NVIDIA/NeMo-Speech.cpp/releases>) for your
+     system and unpack it into ‘~/.nemo-speech/’.  The ‘vulkan’ build
+     uses the graphics card on most machines; ‘cpu’ works everywhere.
+
+  4. Download ‘orukeet-v0.1.0-f16.gguf’ from
+     <https://huggingface.co/oruk/orukeet> into
+     ‘~/.nemo-speech/models/’.  Use this "native" GGUF, not the
+     ‘transcribe-cpp’ one, which is for a different program.
+
+  5. Put the ‘dictate’ folder in ‘~/.emacs.d/lisp/’ and add to your init
+     file:
+
+          (use-package dictate
+            :load-path "lisp/dictate"
+            :init
+            ;; C-h R dictate finds the manual before dictate is loaded.
+            (with-eval-after-load 'info
+              (info-initialize)
+              (add-to-list 'Info-directory-list
+                           (expand-file-name "lisp/dictate/doc/" user-emacs-directory) t))
+            :bind (("C-c v" . dictate-toggle)
+                   ("C-c V" . dictate-mark-here))
+            :commands (dictate-meeting dictate-transcribe-file dictate-check))
+
+     ‘nemo-speech’ and the model are looked for on your ‘PATH’ and under
+     ‘~/.nemo-speech/’ (‘dictate-nemo-directory’), taking the newest
+     release and the newest ‘.gguf’ file.  To use others, set
+     ‘dictate-program’ and ‘dictate-model’.
+
+  6. Run ‘M-x dictate-check’.  It shows the program, model, ffmpeg and
+     microphone dictate will use; every line should start with ‘OK’.
+
+  7. If you have more than one microphone (laptop, headset), run ‘M-x
+     dictate-select-microphone’ and pick one.  It applies to this
+     session; to keep it, set ‘dictate-microphone’ to the name it shows.
+
+
+File: dictate.info,  Node: Dictating,  Next: Typing and dictating at once,  Prev: Installing,  Up: Top
+
+3 Dictating
+***********
+
+* Menu:
+
+* Starting and stopping::
+* Where the text goes::
+* Sentences and pauses::
+* Punctuating yourself::
+
+
+File: dictate.info,  Node: Starting and stopping,  Next: Where the text goes,  Up: Dictating
+
+3.1 Starting and stopping
+=========================
+
+‘C-c v’
+‘M-x dictate-toggle’
+     Start dictating at the cursor.  Pressed again, stop: the phrase you
+     were saying is transcribed and typed.  During a meeting it stops
+     the meeting (*note Transcribing a meeting::).
+
+‘M-x dictate-cancel’
+     Stop, and throw away whatever was not typed yet.
+
+   While you dictate the mode line shows ‘● Listening’, and ‘● Hearing
+you’ while you speak.  ‘Transcribing…’ means phrases are still being
+turned into text.
+
+   Recording stops on its own after 10 minutes (‘dictate-max-seconds’).
+You can also say "stop dictating" (*note Voice commands::).
+
+   With ‘dictate-live’ set to ‘nil’, nothing is typed until you stop;
+then everything is transcribed in one go, which punctuates long
+dictations a little better.
+
+
+File: dictate.info,  Node: Where the text goes,  Next: Sentences and pauses,  Prev: Starting and stopping,  Up: Dictating
+
+3.2 Where the text goes
+=======================
+
+The text goes where the cursor was when you started, each phrase after
+the last, even if you move away meanwhile and keep working: you can
+scroll, read, or type somewhere else while earlier phrases are
+transcribed.  If the cursor is still where dictation types, it moves
+along with the text.  To move where dictation types, *note Typing and
+dictating at once::.
+
+   It works in any buffer you can type in, including the minibuffer (a
+search prompt, for example).  In a read-only buffer, such as a PDF, the
+text goes to the kill ring instead; paste it with ‘C-y’.
+
+   The text is fitted to its surroundings (‘dictate-smart-spacing’): a
+space is added where one is needed, a new line or sentence starts with a
+capital, a phrase dictated into the middle of a sentence keeps its first
+word in lower case and loses the full stop the model put at its end.
+
+
+File: dictate.info,  Node: Sentences and pauses,  Next: Punctuating yourself,  Prev: Where the text goes,  Up: Dictating
+
+3.3 Sentences and pauses
+========================
+
+Because the model hears one phrase at a time, it ends every phrase with
+a full stop.  Dictate takes that back when the next phrase follows a
+short pause, so a sentence you pause in the middle of stays one
+sentence.  Pause a little longer between sentences (1.5 seconds,
+‘dictate-sentence-pause’), or say "period".
+
+You say                                               You get
+-------------------------------------------------------------------------------------------
+"the patient reports chest pain" (short pause) "and   The patient reports chest pain and
+shortness of breath"                                  shortness of breath.
+"she is stable" (1.5 s or more) "plan is discharge"   She is stable.  Plan is discharge.
+"she is stable period" (short pause) "plan is         She is stable.  Plan is discharge.
+discharge"
+
+   When phrases are joined, the first word of the second is written in
+lower case, unless it is "I" or an acronym like ECG. A name at the start
+of a joined phrase loses its capital too; pause longer, or fix it by
+hand.  A full stop you typed or said is never taken back.  Set
+‘dictate-sentence-pause’ to ‘nil’ to keep every full stop the model
+writes.
+
+
+File: dictate.info,  Node: Punctuating yourself,  Prev: Sentences and pauses,  Up: Dictating
+
+3.4 Punctuating yourself
+========================
+
+If you would rather say every mark yourself, set ‘dictate-punctuation’
+to ‘spoken’.  The model then writes lower case without punctuation, and
+only the marks you say are typed (*note Voice commands::).
+
+
+File: dictate.info,  Node: Typing and dictating at once,  Next: Voice commands,  Prev: Dictating,  Up: Top
+
+4 Typing and dictating at once
+******************************
+
+Dictation and the keyboard are two separate ways in: dictation types at
+its own place, which stays put while you type and move around with the
+keyboard.  You can fill in a form by hand while you dictate the note, or
+dictate into one buffer while you read another.
+
+‘C-c V’, ‘M-x dictate-mark-here’, or say "voice mark" or "type here"
+     From the next phrase on, dictation types at the cursor, in whatever
+     buffer it is in now.  The next phrase starts a new sentence or
+     carries on the text there, as usual; it is not joined to what you
+     dictated before the move.  "Delete that" still goes back phrase by
+     phrase, also across the move.
+
+   While dictation types in another buffer, the mode lines of the other
+buffers say where: ‘● Listening → notes.org’.
+
+   It does not work in a meeting, whose transcript stays where the
+meeting started, since the transcript with speakers replaces it.
+
+
+File: dictate.info,  Node: Voice commands,  Next: Fixing what it gets wrong,  Prev: Typing and dictating at once,  Up: Top
+
+5 Voice commands
+****************
+
+* Menu:
+
+* Built-in commands::
+* Punctuation::
+* Adding your own::
+* Commands that take what you say next::
+
+
+File: dictate.info,  Node: Built-in commands,  Next: Punctuation,  Up: Voice commands
+
+5.1 Built-in commands
+=====================
+
+Say a command on its own, with a short pause before and after it.
+
+Say                Does
+---------------------------------------------------------------------------
+new line           starts a new line
+new paragraph      starts a new paragraph
+delete that,       deletes the last phrase typed; say it again to go
+scratch that,      further back
+undo
+stop dictating     stops, like ‘C-c v’
+voice mark, type   the next phrases go at the cursor
+here               (*note Typing and dictating at once::)
+comma, period,     types that mark
+full stop,
+question mark,
+exclamation mark
+colon, semicolon   types that mark
+
+   "New line" and "new paragraph" also work in the middle of a phrase
+("stroke volume new line cardiac output").  Commands may be heard run
+together or hyphenated ("newline").
+
+   ‘M-x dictate-delete-last’ does what "delete that" does, and ‘M-x
+dictate-stop-dictating’ what "stop dictating" does.
+
+
+File: dictate.info,  Node: Punctuation,  Next: Adding your own,  Prev: Built-in commands,  Up: Voice commands
+
+5.2 Punctuation
+===============
+
+Comma, period, full stop, question mark and exclamation mark also work
+as the last words of a phrase: "chest pain period".  A spoken mark
+replaces the one the model put at the end of the phrase, so "chest pain
+period" gives one full stop, and "heart rate" (pause) "comma" gives
+"heart rate,".
+
+   The others count only when said on their own, so "the colon absorbs
+water" is typed as it is.  The flip side: a phrase that really ends in
+"time period" is typed as "time.".
+
+
+File: dictate.info,  Node: Adding your own,  Next: Commands that take what you say next,  Prev: Punctuation,  Up: Voice commands
+
+5.3 Adding your own
+===================
+
+Commands are in ‘dictate-commands’.  Each entry is the words, then a
+string to type or a function to call where dictation types, then where
+in a phrase the words count:
+
+‘nil’
+     only on their own, between pauses;
+‘t’
+     also inside a phrase, for words you would never dictate as text;
+‘end’
+     also as the last words of a phrase;
+‘rest’
+     at the start of a phrase, with the rest of it for the function
+     (*note Commands that take what you say next::).
+
+     (add-to-list 'dictate-commands
+                  '("new heading" (lambda () (insert "\n* "))))
+     ;; Say "comma" anywhere in a phrase, not just at its end.
+     (setq dictate-commands
+           (cons '("comma" "," t)
+                 (assoc-delete-all "comma" (copy-tree dictate-commands))))
+
+   A function runs with point where dictation types and may insert text
+there; the next phrase goes where it leaves point.
+
+
+File: dictate.info,  Node: Commands that take what you say next,  Prev: Adding your own,  Up: Voice commands
+
+5.4 Commands that take what you say next
+========================================
+
+With ‘rest’ as the third element, the words start a phrase and the rest
+of the phrase is passed to the function as a string: "add a task, call
+the pharmacy" calls it with ‘"call the pharmacy"’.  It runs in the
+buffer you are in, not where dictation types, and that text stays where
+it was, so you can file a task, a note or a search without leaving what
+you are writing.  The echo area says what was done.  Said on its own
+("add a task"), the command is typed as text.
+
+     (defun my/dictate-task (text)
+       (let ((org-capture-templates
+              '(("t" "Task" entry (file+headline "~/notes/inbox.org" "Tasks")
+                 "* TODO %i" :immediate-finish t))))
+         (org-capture-string text "t")))
+
+     (add-to-list 'dictate-commands '("add a task" my/dictate-task rest))
+     (add-to-list 'dictate-commands
+                  '("look up" (lambda (s)
+                                (browse-url (concat "https://duckduckgo.com/?q="
+                                                    (url-hexify-string s))))
+                    rest))
+
+   If the function fails, its error is shown and dictation goes on.
+
+   Since you may not be looking, these commands and "voice mark" play a
+short high tone when done and a low one when they failed
+(‘dictate-command-feedback’).  Set it to a sound file to play that
+instead, to a function called with ‘done’ or ‘failed’, or to ‘nil’ for
+quiet.  The tones are too short to be taken for speech when you use
+speakers rather than a headset.
+
+
+File: dictate.info,  Node: Fixing what it gets wrong,  Next: Several languages,  Prev: Voice commands,  Up: Top
+
+6 Fixing what it gets wrong
+***************************
+
+* Menu:
+
+* Corrections::
+* Replaying and retranscribing::
+* Vocabulary::
+* Spell checking::
+
+
+File: dictate.info,  Node: Corrections,  Next: Replaying and retranscribing,  Up: Fixing what it gets wrong
+
+6.1 Corrections
+===============
+
+‘M-x dictate-correct’
+     Put point on a misheard word, or select a phrase, and type what you
+     meant: it is fixed there, and in everything you dictate or
+     transcribe from then on.
+
+   Corrections are kept in ‘~/.emacs.d/dictate/corrections.eld’
+(‘dictate-corrections-file’), as ‘(HEARD . MEANT)’ pairs.  They match
+whole words in any case; MEANT keeps its own capitals, or takes the
+capital HEARD had.  A correction to nothing drops a word, which is handy
+for "um".  You can also set some yourself:
+
+     (setq dictate-corrections '(("troponine" . "troponin")
+                                 ("tug a" . "toggle")))
+
+   Corrections run before voice commands are looked for, so a command
+the model mishears can be fixed with one: ‘("Neoline" . "new line")’.
+Correct a misheard mark to the command's words (‘("kama" . "comma")’),
+not to the mark itself, so that it is placed and spaced like a spoken
+mark.
+
+
+File: dictate.info,  Node: Replaying and retranscribing,  Next: Vocabulary,  Prev: Corrections,  Up: Fixing what it gets wrong
+
+6.2 Replaying and retranscribing
+================================
+
+‘M-x dictate-replay’
+     Hear the phrase at point again, or the last one.  Run it again to
+     stop.
+
+‘M-x dictate-retranscribe’
+     Transcribe the phrase at point (or the last one) again and replace
+     its text, for example after adding a word to the vocabulary.  With
+     ‘C-u’, say which language it was in.
+
+   These need the audio, so the last 20 phrases are kept
+(‘dictate-recent-phrases’) in a temporary folder only you can read,
+which is deleted when Emacs exits.  If you dictate patient details, keep
+that in mind; set ‘dictate-recent-phrases’ to 0 to keep none.
+
+
+File: dictate.info,  Node: Vocabulary,  Next: Spell checking,  Prev: Replaying and retranscribing,  Up: Fixing what it gets wrong
+
+6.3 Vocabulary
+==============
+
+Corrections fix the text after the fact.  To help the recognizer hear a
+word right in the first place, add drug names, eponyms and abbreviations
+to ‘dictate-vocabulary’:
+
+     (setq dictate-vocabulary '("troponin" "Takotsubo" "apixaban"))
+
+   What your corrections write is favoured too
+(‘dictate-vocabulary-from-corrections’), so a word you corrected once is
+heard right more often.
+
+
+File: dictate.info,  Node: Spell checking,  Prev: Vocabulary,  Up: Fixing what it gets wrong
+
+6.4 Spell checking
+==================
+
+‘dictate-correct’ also adds the words of a correction to your spell
+checker's personal dictionary, so they are not marked as misspelt, and
+says which it added.  Where they go is ‘dictate-dictionary’:
+
+‘ispell’ (the default)
+     the personal dictionary of the spell checker Emacs uses (aspell,
+     hunspell or enchant, as ‘ispell-program-name’ says), with only the
+     words it does not know yet;
+a file name
+     a word list, one word per line, with the words not in it yet; for
+     example enchant's ‘~/.config/enchant/en_CA.dic’, which GTK apps and
+     jinx read;
+‘nil’
+     nowhere.
+
+
+File: dictate.info,  Node: Several languages,  Next: Transcribing a file,  Prev: Fixing what it gets wrong,  Up: Top
+
+7 Several languages
+*******************
+
+Each phrase is transcribed on its own, so you can switch language in the
+middle of a dictation and the next phrase is heard in the new one.
+‘dictate-language’ is the language you dictate in (‘"en"’ by default);
+‘nil’ lets the model guess, which it does poorly on short phrases.
+
+     (setq dictate-languages '("en" "fr"))
+     ;; Switch by voice too: say "switch language" on its own.
+     (add-to-list 'dictate-commands '("switch language" dictate-switch-language))
+
+‘M-x dictate-switch-language’
+     Dictate the next phrases in the next language of
+     ‘dictate-languages’.  With ‘C-u’, or when there is only one, pick
+     any.
+
+   With more than one language, the mode line shows the current one.
+
+
+File: dictate.info,  Node: Transcribing a file,  Next: Transcribing a meeting,  Prev: Several languages,  Up: Top
+
+8 Transcribing a file
+*********************
+
+‘M-x dictate-transcribe-file’ transcribes the speech in a video or audio
+file (anything ffmpeg can read: mp4, mkv, webm, mp3, m4a...) and writes
+the transcript beside it: ‘talk.mkv’ gives ‘talk.txt’.  In Dired the
+file at point is offered.  It runs in the background, the mode line
+shows ‘Transcribing…’, and the transcript opens when it is done.  An
+hour of speech takes a couple of minutes on a graphics card.
+
+   Set ‘dictate-file-format’ to ‘"srt"’ or ‘"vtt"’ for subtitles with
+times instead of plain text.  With ‘C-u’, it asks for the format and
+where to write the transcript.  The model punctuates the transcript even
+when ‘dictate-punctuation’ is ‘spoken’.  Your language, vocabulary,
+device and corrections apply as when dictating.
+
+   Set ‘dictate-file-speakers’ to ‘t’ to label who speaks (*note
+Transcribing a meeting::, for what that needs).
+
+
+File: dictate.info,  Node: Transcribing a meeting,  Next: Your own steps,  Prev: Transcribing a file,  Up: Top
+
+9 Transcribing a meeting
+************************
+
+Open a note, put the cursor where the transcript should go, and run ‘M-x
+dictate-meeting’ when a call (Teams, Zoom, a phone app) starts.  It
+records what your speakers play (the others) mixed with your microphone
+(you), and types each phrase after a pause, like live dictation.  The
+mode line shows ‘● Meeting’.  Run it again, or press ‘C-c v’, to stop.
+It stops on its own after 4 hours (‘dictate-meeting-max-seconds’).
+
+   Spoken commands are off: someone saying "new line" or "stop
+dictating" is just typed.  If a headset is plugged in, it records the
+headset, since it follows the default output and input.  Recording
+people needs their consent; tell them.
+
+   *Who spoke.*  Live text can't say who is speaking, since each phrase
+is transcribed on its own.  So when you stop, the whole meeting is
+transcribed once more with the speakers told apart (up to four), and
+that replaces the live text:
+
+     Speaker 1: Thank you again, Dr. Lewis. We hope to have you back.
+
+     Speaker 2: Thank you for doing this. It's been a pleasure.
+
+   An hour's meeting takes a few minutes.  If you changed the live text
+during the meeting, nothing is lost: the labelled transcript goes after
+it instead.  Speakers are numbered, not named, and a word or two at a
+change of speaker can land on the wrong side.  Now and then the model
+leaves out capitals and punctuation on a whole recording.
+
+   This needs the diarization model, once: ‘nemo-speech pull
+nemotron-diar’ (100 MB). Set ‘dictate-meeting-speakers’ to ‘nil’ to keep
+the live text only.  The meeting's audio is kept in a temporary folder
+only you can read, and deleted once the speakers are labelled.
+
+   ‘dictate-meeting-input-args’ says what is recorded, for PulseAudio or
+PipeWire on GNU/Linux.  On Windows or macOS, set it to the ffmpeg
+arguments for your system's loopback device.
+
+
+File: dictate.info,  Node: Your own steps,  Next: Settings,  Prev: Transcribing a meeting,  Up: Top
+
+10 Your own steps
+*****************
+
+‘dictate-text-functions’ run on each phrase after the corrections and
+before voice commands are looked for.  Each gets the text and returns
+the text to type, or ‘nil’ to drop the phrase:
+
+     (add-hook 'dictate-text-functions
+               (lambda (text)
+                 (replace-regexp-in-string "\\bmilligrams\\b" "mg" text)))
+
+   ‘dictate-after-insert-hook’ runs after each phrase is typed, with the
+start and end of its text, in the buffer it went into.
+
+
+File: dictate.info,  Node: Settings,  Next: Troubleshooting,  Prev: Your own steps,  Up: Top
+
+11 Settings
+***********
+
+Change them with ‘M-x customize-group <RET> dictate <RET>’, or in your
+init file.
+
+* Menu:
+
+* Programs and model::
+* Recording::
+* Pauses and phrases::
+* Text::
+* Commands and corrections::
+* Files and meetings::
+
+
+File: dictate.info,  Node: Programs and model,  Next: Recording,  Up: Settings
+
+11.1 Programs and model
+=======================
+
+‘dictate-program’
+     ‘nemo-speech’; ‘nil’ finds it on ‘PATH’ or under
+     ‘dictate-nemo-directory’, newest release first.
+‘dictate-model’
+     The ‘.gguf’ model; ‘nil’ takes the newest in the ‘models/’ folder
+     of ‘dictate-nemo-directory’.
+‘dictate-nemo-directory’
+     Where the two above are looked for; ‘~/.nemo-speech/’.
+‘dictate-device’
+     ‘"cpu"’, ‘"vulkan"’, ‘"cuda"’ or ‘"metal"’; ‘nil’ uses the graphics
+     card when it can.
+‘dictate-extra-args’
+     More arguments for ‘nemo-speech transcribe’.
+‘dictate-language’
+     The language you dictate in, ‘"en"’; ‘nil’ lets the model guess.
+‘dictate-languages’
+     The languages ‘dictate-switch-language’ goes through.
+
+
+File: dictate.info,  Node: Recording,  Next: Pauses and phrases,  Prev: Programs and model,  Up: Settings
+
+11.2 Recording
+==============
+
+‘dictate-ffmpeg-program’
+     ffmpeg, which records.
+‘dictate-microphone’
+     The microphone; ‘nil’ uses the default.  On GNU/Linux a PulseAudio
+     source, on Windows a DirectShow device name, on macOS an
+     AVFoundation index.
+‘dictate-input-args’
+     The ffmpeg arguments that say where to record from; ‘nil’ builds
+     them from the system and ‘dictate-microphone’.
+‘dictate-audio-filter’
+     An ffmpeg filter on the microphone; the default,
+     ‘"highpass=f=100"’, cuts low rumble from fans and hum.
+‘dictate-max-seconds’
+     The longest recording, 600 seconds.
+‘dictate-stop-timeout’
+     Seconds to wait for ffmpeg to finish after asking it to stop.
+‘dictate-keep-audio’
+     When non-‘nil’, keep the last recording as ‘last.wav’ in
+     ‘dictate-directory’.
+‘dictate-directory’
+     ‘~/.emacs.d/dictate/’.
+‘dictate-recent-phrases’
+     How many phrases keep their audio for replay and retranscribing,
+     20.
+‘dictate-play-program’
+‘dictate-play-args’
+     What plays a phrase, and the tone after a command: ‘ffplay’.
+
+
+File: dictate.info,  Node: Pauses and phrases,  Next: Text,  Prev: Recording,  Up: Settings
+
+11.3 Pauses and phrases
+=======================
+
+‘dictate-live’
+     Type phrase by phrase, ‘t’; ‘nil’ types everything after you stop.
+‘dictate-live-pause’
+     Seconds of quiet that end a phrase, 0.7.
+‘dictate-sentence-pause’
+     Seconds of pause that end a sentence, 1.5; a shorter pause joins
+     two phrases.  ‘nil’ never joins.
+‘dictate-live-max-phrase’
+     The longest phrase, 25 seconds; a longer one is cut.
+‘dictate-live-min-speech’
+     Seconds of sound a phrase needs, 0.3; shorter ones, like a cough,
+     are dropped.
+‘dictate-live-max-gap’
+     Seconds of quiet sound before a phrase sent with it, 5, so that
+     soft words are not lost.
+‘dictate-live-sensitivity’
+     How much louder than the background noise speech must be, 3.0.
+‘dictate-live-min-level’
+     The quietest sound counted as speech, 150.
+‘dictate-live-show-level’
+     Show the loudness and the threshold in the mode line, for tuning.
+
+
+File: dictate.info,  Node: Text,  Next: Commands and corrections,  Prev: Pauses and phrases,  Up: Settings
+
+11.4 Text
+=========
+
+‘dictate-punctuation’
+     ‘model’: the model punctuates; ‘spoken’: only the marks you say are
+     typed.
+‘dictate-smart-spacing’
+     Fit spaces and capitals to the text around, ‘t’.
+‘dictate-text-functions’
+     Functions that change each phrase before it is typed.
+‘dictate-after-insert-hook’
+     Functions run with the start and end of each typed phrase.
+
+
+File: dictate.info,  Node: Commands and corrections,  Next: Files and meetings,  Prev: Text,  Up: Settings
+
+11.5 Commands and corrections
+=============================
+
+‘dictate-commands’
+     The voice commands.
+‘dictate-command-feedback’
+     The sound after a command you may not see: ‘tone’, a sound file, a
+     function, or ‘nil’.
+‘dictate-corrections’
+     ‘(HEARD . MEANT)’ pairs, besides those learnt.
+‘dictate-corrections-file’
+     Where ‘dictate-correct’ keeps what it learns.
+‘dictate-vocabulary’
+     Words the recognizer should favour.
+‘dictate-vocabulary-from-corrections’
+     Favour what corrections write too, ‘t’.
+‘dictate-dictionary’
+     Where ‘dictate-correct’ adds corrected words: ‘ispell’, a word list
+     file, or ‘nil’.
+
+
+File: dictate.info,  Node: Files and meetings,  Prev: Commands and corrections,  Up: Settings
+
+11.6 Files and meetings
+=======================
+
+‘dictate-file-format’
+     What ‘dictate-transcribe-file’ writes: ‘"text"’, ‘"srt"’ or
+     ‘"vtt"’.
+‘dictate-file-speakers’
+     Label who speaks in transcribed files, ‘nil’.
+‘dictate-meeting-input-args’
+     What ‘dictate-meeting’ records, as ffmpeg arguments.
+‘dictate-meeting-max-seconds’
+     The longest meeting, 4 hours.
+‘dictate-meeting-speakers’
+     After a meeting, transcribe it again with who spoke, ‘t’.
+
+
+File: dictate.info,  Node: Troubleshooting,  Next: Key Index,  Prev: Settings,  Up: Top
+
+12 Troubleshooting
+******************
+
+Transcripts are poor
+     Use a headset or a microphone close to your mouth if you have one;
+     ‘M-x dictate-select-microphone’ picks it.  A laptop's built-in
+     microphone picks up fan noise and its own vibration.  Add the words
+     it gets wrong to the vocabulary (*note Vocabulary::).
+
+Text comes out in another language
+     Set ‘dictate-language’.
+
+Full stops in the middle of sentences
+     You paused longer than ‘dictate-sentence-pause’; raise it to 2.0.
+
+Sentences run together
+     Lower ‘dictate-sentence-pause’, or say "period".
+
+"nothing was recorded: ... Could not find audio only device"
+     The microphone name is wrong.  Run ‘M-x dictate-select-microphone’.
+
+"heard nothing" every time
+     Check the microphone permission (on Windows) and that the right
+     microphone is picked.  Set ‘dictate-keep-audio’ to ‘t’ and play
+     ‘~/.emacs.d/dictate/last.wav’ to hear what was recorded.
+
+Phrases never end, or end in the middle of words
+     Turn on ‘dictate-live-show-level’ and watch the two numbers in the
+     mode line.  The first (loudness) should be above the second
+     (threshold) while you speak and below it in pauses.  With a noisy
+     fan or room, raise ‘dictate-live-sensitivity’ or
+     ‘dictate-live-min-level’; if quiet speech is missed, lower them.
+     If you pause a lot mid-sentence, raise ‘dictate-live-pause’ to 1.0.
+
+"nemo-speech failed: ..."
+     The message ends with what nemo-speech said.  Run ‘M-x
+     dictate-check’ to see which program and model are used.  If the
+     graphics card is the problem, set ‘dictate-device’ to ‘"cpu"’.
+
+A voice command is typed as text
+     Say it on its own, with a pause before and after, unless it is one
+     that works inside a phrase.  If the model mishears it, check the
+     transcript and add a correction to the command's words (*note
+     Corrections::).
+
+   Recording uses PulseAudio on GNU/Linux, DirectShow on Windows and
+AVFoundation on macOS.
+
+
+File: dictate.info,  Node: Key Index,  Next: Concept Index,  Prev: Troubleshooting,  Up: Top
+
+Key Index
+*********
+
+ [index ]
+* Menu:
+
+* C-c v:                                 Starting and stopping.
+                                                               (line  6)
+* C-c V:                                 Typing and dictating at once.
+                                                               (line 11)
+
+
+File: dictate.info,  Node: Concept Index,  Prev: Key Index,  Up: Top
+
+Concept Index
+*************
+
+ [index ]
+* Menu:
+
+* aspell:                                Spell checking.       (line  6)
+* calls, transcribing:                   Transcribing a meeting.
+                                                               (line  6)
+* corrections:                           Corrections.          (line  6)
+* diarization:                           Transcribing a meeting.
+                                                               (line 18)
+* dictate-after-insert-hook:             Your own steps.       (line 14)
+* dictate-after-insert-hook <1>:         Text.                 (line 13)
+* dictate-audio-filter:                  Recording.            (line 15)
+* dictate-cancel:                        Starting and stopping.
+                                                               (line 12)
+* dictate-check:                         Installing.           (line 44)
+* dictate-command-feedback:              Commands that take what you say next.
+                                                               (line 29)
+* dictate-command-feedback <1>:          Commands and corrections.
+                                                               (line  8)
+* dictate-commands:                      Adding your own.      (line  6)
+* dictate-commands <1>:                  Commands and corrections.
+                                                               (line  6)
+* dictate-correct:                       Corrections.          (line  6)
+* dictate-corrections:                   Corrections.          (line  6)
+* dictate-corrections <1>:               Commands and corrections.
+                                                               (line 11)
+* dictate-corrections-file:              Corrections.          (line  6)
+* dictate-corrections-file <1>:          Commands and corrections.
+                                                               (line 13)
+* dictate-delete-last:                   Built-in commands.    (line 28)
+* dictate-device:                        Programs and model.   (line 14)
+* dictate-dictionary:                    Spell checking.       (line  6)
+* dictate-dictionary <1>:                Commands and corrections.
+                                                               (line 19)
+* dictate-directory:                     Recording.            (line 25)
+* dictate-extra-args:                    Programs and model.   (line 17)
+* dictate-ffmpeg-program:                Recording.            (line  6)
+* dictate-file-format:                   Transcribing a file.  (line  6)
+* dictate-file-format <1>:               Files and meetings.   (line  6)
+* dictate-file-speakers:                 Transcribing a file.  (line 19)
+* dictate-file-speakers <1>:             Files and meetings.   (line  9)
+* dictate-input-args:                    Recording.            (line 12)
+* dictate-keep-audio:                    Recording.            (line 22)
+* dictate-keep-audio <1>:                Troubleshooting.      (line 25)
+* dictate-language:                      Several languages.    (line  6)
+* dictate-language <1>:                  Programs and model.   (line 19)
+* dictate-languages:                     Several languages.    (line  6)
+* dictate-languages <1>:                 Programs and model.   (line 21)
+* dictate-live:                          Starting and stopping.
+                                                               (line 22)
+* dictate-live <1>:                      Pauses and phrases.   (line  6)
+* dictate-live-max-gap:                  Pauses and phrases.   (line 18)
+* dictate-live-max-phrase:               Pauses and phrases.   (line 13)
+* dictate-live-min-level:                Pauses and phrases.   (line 23)
+* dictate-live-min-speech:               Pauses and phrases.   (line 15)
+* dictate-live-pause:                    Pauses and phrases.   (line  8)
+* dictate-live-sensitivity:              Pauses and phrases.   (line 21)
+* dictate-live-show-level:               Pauses and phrases.   (line 25)
+* dictate-mark-here:                     Typing and dictating at once.
+                                                               (line 11)
+* dictate-max-seconds:                   Starting and stopping.
+                                                               (line 19)
+* dictate-max-seconds <1>:               Recording.            (line 18)
+* dictate-meeting:                       Transcribing a meeting.
+                                                               (line  6)
+* dictate-meeting-input-args:            Transcribing a meeting.
+                                                               (line 38)
+* dictate-meeting-input-args <1>:        Files and meetings.   (line 11)
+* dictate-meeting-max-seconds:           Files and meetings.   (line 13)
+* dictate-meeting-speakers:              Transcribing a meeting.
+                                                               (line 18)
+* dictate-meeting-speakers <1>:          Files and meetings.   (line 15)
+* dictate-microphone:                    Installing.           (line 47)
+* dictate-microphone <1>:                Recording.            (line  8)
+* dictate-model:                         Installing.           (line 39)
+* dictate-model <1>:                     Programs and model.   (line  9)
+* dictate-nemo-directory:                Installing.           (line 39)
+* dictate-nemo-directory <1>:            Programs and model.   (line 12)
+* dictate-play-args:                     Recording.            (line 31)
+* dictate-play-program:                  Recording.            (line 30)
+* dictate-program:                       Installing.           (line 39)
+* dictate-program <1>:                   Programs and model.   (line  6)
+* dictate-punctuation:                   Punctuating yourself. (line  6)
+* dictate-punctuation <1>:               Text.                 (line  6)
+* dictate-recent-phrases:                Replaying and retranscribing.
+                                                               (line 15)
+* dictate-recent-phrases <1>:            Recording.            (line 27)
+* dictate-replay:                        Replaying and retranscribing.
+                                                               (line  6)
+* dictate-retranscribe:                  Replaying and retranscribing.
+                                                               (line 10)
+* dictate-select-microphone:             Installing.           (line 47)
+* dictate-sentence-pause:                Sentences and pauses. (line  6)
+* dictate-sentence-pause <1>:            Pauses and phrases.   (line 10)
+* dictate-smart-spacing:                 Where the text goes.  (line 17)
+* dictate-smart-spacing <1>:             Text.                 (line  9)
+* dictate-stop-dictating:                Built-in commands.    (line 28)
+* dictate-stop-timeout:                  Recording.            (line 20)
+* dictate-switch-language:               Several languages.    (line  6)
+* dictate-text-functions:                Your own steps.       (line  6)
+* dictate-text-functions <1>:            Text.                 (line 11)
+* dictate-toggle:                        Starting and stopping.
+                                                               (line  6)
+* dictate-transcribe-file:               Transcribing a file.  (line  6)
+* dictate-vocabulary:                    Vocabulary.           (line  6)
+* dictate-vocabulary <1>:                Commands and corrections.
+                                                               (line 15)
+* dictate-vocabulary-from-corrections:   Vocabulary.           (line  6)
+* dictate-vocabulary-from-corrections <1>: Commands and corrections.
+                                                               (line 17)
+* dictating elsewhere:                   Typing and dictating at once.
+                                                               (line  6)
+* enchant:                               Spell checking.       (line  6)
+* full stops, between phrases:           Sentences and pauses. (line  6)
+* how it works:                          Overview.             (line  6)
+* languages:                             Several languages.    (line  6)
+* marker, where text goes:               Where the text goes.  (line  6)
+* meetings:                              Transcribing a meeting.
+                                                               (line  6)
+* microphone, choosing:                  Installing.           (line 47)
+* minibuffer, dictating into:            Where the text goes.  (line 13)
+* misheard words:                        Corrections.          (line  6)
+* mode line:                             Starting and stopping.
+                                                               (line 15)
+* NeMo-Speech:                           Overview.             (line 13)
+* one-shot dictation:                    Starting and stopping.
+                                                               (line 22)
+* org-capture, by voice:                 Commands that take what you say next.
+                                                               (line  6)
+* Orukeet:                               Overview.             (line 13)
+* pauses, tuning:                        Troubleshooting.      (line 30)
+* poor transcripts:                      Troubleshooting.      (line  7)
+* privacy of recordings:                 Replaying and retranscribing.
+                                                               (line 15)
+* punctuation, spoken:                   Punctuation.          (line  6)
+* read-only buffer:                      Where the text goes.  (line 13)
+* sound, after a command:                Commands that take what you say next.
+                                                               (line 29)
+* spacing and capitals:                  Where the text goes.  (line 17)
+* speakers, who spoke:                   Transcribing a meeting.
+                                                               (line 18)
+* spell checker, personal dictionary:    Spell checking.       (line  6)
+* subtitles:                             Transcribing a file.  (line  6)
+* tasks, by voice:                       Commands that take what you say next.
+                                                               (line  6)
+* tone:                                  Commands that take what you say next.
+                                                               (line 29)
+* transcribing a video:                  Transcribing a file.  (line  6)
+* vocabulary:                            Vocabulary.           (line  6)
+* voice commands:                        Built-in commands.    (line  6)
+* voice mark:                            Typing and dictating at once.
+                                                               (line  6)
+
+
+
+Tag Table:
+Node: Top326
+Node: Overview1733
+Node: Installing2612
+Node: Dictating4883
+Node: Starting and stopping5124
+Node: Where the text goes6070
+Node: Sentences and pauses7103
+Node: Punctuating yourself8466
+Node: Typing and dictating at once8824
+Node: Voice commands9919
+Node: Built-in commands10189
+Node: Punctuation11249
+Node: Adding your own11867
+Node: Commands that take what you say next12951
+Node: Fixing what it gets wrong14659
+Node: Corrections14924
+Node: Replaying and retranscribing16006
+Node: Vocabulary16802
+Node: Spell checking17359
+Node: Several languages18110
+Node: Transcribing a file18999
+Node: Transcribing a meeting20067
+Node: Your own steps22099
+Node: Settings22713
+Node: Programs and model23052
+Node: Recording23967
+Node: Pauses and phrases25224
+Node: Text26290
+Node: Commands and corrections26811
+Node: Files and meetings27623
+Node: Troubleshooting28236
+Node: Key Index30372
+Node: Concept Index30792
+
+End Tag Table
+
+
+Local Variables:
+coding: utf-8
+End:

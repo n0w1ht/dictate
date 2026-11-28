@@ -1,0 +1,855 @@
+\input texinfo   @c -*- texinfo -*-
+@c Rebuild after editing:  make info   (in the dictate folder)
+@c (or: cd doc && makeinfo --no-split dictate.texi && install-info dictate.info dir)
+@setfilename dictate.info
+@settitle dictate: offline voice typing in Emacs
+@documentencoding UTF-8
+@documentlanguage en
+@syncodeindex fn cp
+@syncodeindex vr cp
+
+@dircategory Emacs
+@direntry
+* dictate: (dictate).           Offline voice typing, transcripts and meetings.
+@end direntry
+
+@copying
+The manual for dictate.el, offline voice typing in Emacs with ffmpeg,
+NeMo-Speech and the Orukeet model.
+@end copying
+
+@titlepage
+@title dictate
+@subtitle Offline voice typing in Emacs
+@page
+@insertcopying
+@end titlepage
+
+@contents
+
+@ifnottex
+@node Top
+@top dictate
+
+Press @kbd{C-c v}, speak, and the words are typed where the cursor
+was, phrase by phrase, each time you pause.  It all runs on your own
+computer: ffmpeg records the microphone and NeMo-Speech turns each
+phrase into text with the Orukeet model.  No account, no API key, no
+internet.
+
+Open this manual with @kbd{C-h R dictate @key{RET}} or @kbd{M-x
+dictate-manual}.  In it, @kbd{i} looks a key, command, setting or
+topic up in the index, and @kbd{s} searches the text.
+@end ifnottex
+
+@menu
+* Overview::                    What it does and how.
+* Installing::                  ffmpeg, NeMo-Speech, the model, your init file.
+* Dictating::                   Starting, stopping, where the text goes.
+* Typing and dictating at once::  Moving where dictation types.
+* Voice commands::              New line, delete that, punctuation, your own.
+* Fixing what it gets wrong::   Corrections, replay, vocabulary, dictionary.
+* Several languages::           Switching language between phrases.
+* Transcribing a file::         Videos and recordings to text or subtitles.
+* Transcribing a meeting::      Calls as they go on, and who spoke.
+* Your own steps::              Changing each phrase, hooks.
+* Settings::                    Every option in one place.
+* Troubleshooting::             When something doesn't work.
+* Key Index::
+* Concept Index::
+@end menu
+
+@node Overview
+@chapter Overview
+
+@cindex how it works
+While you dictate, ffmpeg records the microphone and sends the sound
+to Emacs.  Emacs listens for pauses: when you have been quiet for
+0.7 seconds (@code{dictate-live-pause}), what you said since the last
+pause is a @dfn{phrase}.  The phrase is written to a temporary WAV file
+and transcribed by @command{nemo-speech}, while you go on speaking.
+Its text is then corrected, checked for spoken commands, fitted to the
+text around it, and typed.
+
+@cindex Orukeet
+@cindex NeMo-Speech
+Orukeet writes capitals and punctuation itself and knows 25 European
+languages.  On a graphics card a phrase takes well under a second; on
+the processor, a little longer.
+
+Besides dictation, the same pieces transcribe video and audio files
+(@pxref{Transcribing a file}) and calls as they happen
+(@pxref{Transcribing a meeting}).
+
+@node Installing
+@chapter Installing
+
+@enumerate
+@item
+Install ffmpeg (which records the microphone) with your package
+manager.  On Windows run @code{winget install Gyan.FFmpeg}, then
+restart Emacs so that it sees the new @env{PATH}.
+
+@item
+On Windows, let desktop apps use the microphone: Settings > Privacy &
+security > Microphone > @emph{Let desktop apps access your microphone}.
+Without it ffmpeg records silence.
+
+@item
+Download a release of NeMo-Speech
+(@url{https://github.com/NVIDIA/NeMo-Speech.cpp/releases}) for your
+system and unpack it into @file{~/.nemo-speech/}.  The @code{vulkan}
+build uses the graphics card on most machines; @code{cpu} works
+everywhere.
+
+@item
+Download @file{orukeet-v0.1.0-f16.gguf} from
+@url{https://huggingface.co/oruk/orukeet} into
+@file{~/.nemo-speech/models/}.  Use this ``native'' GGUF, not the
+@code{transcribe-cpp} one, which is for a different program.
+
+@item
+Put the @file{dictate} folder in @file{~/.emacs.d/lisp/} and add to
+your init file:
+
+@lisp
+(use-package dictate
+  :load-path "lisp/dictate"
+  :init
+  ;; C-h R dictate finds the manual before dictate is loaded.
+  (with-eval-after-load 'info
+    (info-initialize)
+    (add-to-list 'Info-directory-list
+                 (expand-file-name "lisp/dictate/doc/" user-emacs-directory) t))
+  :bind (("C-c v" . dictate-toggle)
+         ("C-c V" . dictate-mark-here))
+  :commands (dictate-meeting dictate-transcribe-file dictate-check))
+@end lisp
+
+@vindex dictate-program
+@vindex dictate-model
+@vindex dictate-nemo-directory
+@command{nemo-speech} and the model are looked for on your @env{PATH}
+and under @file{~/.nemo-speech/} (@code{dictate-nemo-directory}),
+taking the newest release and the newest @file{.gguf} file.  To use
+others, set @code{dictate-program} and @code{dictate-model}.
+
+@item
+@findex dictate-check
+Run @kbd{M-x dictate-check}.  It shows the program, model, ffmpeg and
+microphone dictate will use; every line should start with @samp{OK}.
+
+@item
+@findex dictate-select-microphone
+@vindex dictate-microphone
+@cindex microphone, choosing
+If you have more than one microphone (laptop, headset), run @kbd{M-x
+dictate-select-microphone} and pick one.  It applies to this session;
+to keep it, set @code{dictate-microphone} to the name it shows.
+@end enumerate
+
+@node Dictating
+@chapter Dictating
+
+@menu
+* Starting and stopping::
+* Where the text goes::
+* Sentences and pauses::
+* Punctuating yourself::
+@end menu
+
+@node Starting and stopping
+@section Starting and stopping
+
+@table @kbd
+@kindex C-c v
+@findex dictate-toggle
+@item C-c v
+@itemx M-x dictate-toggle
+Start dictating at the cursor.  Pressed again, stop: the phrase you
+were saying is transcribed and typed.  During a meeting it stops the
+meeting (@pxref{Transcribing a meeting}).
+
+@findex dictate-cancel
+@item M-x dictate-cancel
+Stop, and throw away whatever was not typed yet.
+@end table
+
+@cindex mode line
+While you dictate the mode line shows @samp{● Listening}, and
+@samp{● Hearing you} while you speak.  @samp{Transcribing…} means
+phrases are still being turned into text.
+
+@vindex dictate-max-seconds
+Recording stops on its own after 10 minutes
+(@code{dictate-max-seconds}).  You can also say ``stop dictating''
+(@pxref{Voice commands}).
+
+@vindex dictate-live
+@cindex one-shot dictation
+With @code{dictate-live} set to @code{nil}, nothing is typed until you
+stop; then everything is transcribed in one go, which punctuates long
+dictations a little better.
+
+@node Where the text goes
+@section Where the text goes
+
+@cindex marker, where text goes
+The text goes where the cursor was when you started, each phrase
+after the last, even if you move away meanwhile and keep working: you
+can scroll, read, or type somewhere else while earlier phrases are
+transcribed.  If the cursor is still where dictation types, it moves
+along with the text.  To move where dictation types, @pxref{Typing and
+dictating at once}.
+
+@cindex minibuffer, dictating into
+@cindex read-only buffer
+It works in any buffer you can type in, including the minibuffer (a
+search prompt, for example).  In a read-only buffer, such as a PDF,
+the text goes to the kill ring instead; paste it with @kbd{C-y}.
+
+@vindex dictate-smart-spacing
+@cindex spacing and capitals
+The text is fitted to its surroundings (@code{dictate-smart-spacing}):
+a space is added where one is needed, a new line or sentence starts
+with a capital, a phrase dictated into the middle of a sentence keeps
+its first word in lower case and loses the full stop the model put at
+its end.
+
+@node Sentences and pauses
+@section Sentences and pauses
+
+@cindex full stops, between phrases
+@vindex dictate-sentence-pause
+Because the model hears one phrase at a time, it ends every phrase
+with a full stop.  Dictate takes that back when the next phrase follows
+a short pause, so a sentence you pause in the middle of stays one
+sentence.  Pause a little longer between sentences (1.5 seconds,
+@code{dictate-sentence-pause}), or say ``period''.
+
+@multitable {``she is stable'' (1.5 s or more) ``plan is discharge''} {She is stable. Plan is discharge.}
+@headitem You say @tab You get
+@item ``the patient reports chest pain'' (short pause) ``and shortness of breath''
+@tab The patient reports chest pain and shortness of breath.
+@item ``she is stable'' (1.5 s or more) ``plan is discharge''
+@tab She is stable. Plan is discharge.
+@item ``she is stable period'' (short pause) ``plan is discharge''
+@tab She is stable. Plan is discharge.
+@end multitable
+
+When phrases are joined, the first word of the second is written in
+lower case, unless it is ``I'' or an acronym like ECG.  A name at the
+start of a joined phrase loses its capital too; pause longer, or fix it
+by hand.  A full stop you typed or said is never taken back.  Set
+@code{dictate-sentence-pause} to @code{nil} to keep every full stop the
+model writes.
+
+@node Punctuating yourself
+@section Punctuating yourself
+
+@vindex dictate-punctuation
+If you would rather say every mark yourself, set
+@code{dictate-punctuation} to @code{spoken}.  The model then writes
+lower case without punctuation, and only the marks you say are typed
+(@pxref{Voice commands}).
+
+@node Typing and dictating at once
+@chapter Typing and dictating at once
+
+@cindex voice mark
+@cindex dictating elsewhere
+Dictation and the keyboard are two separate ways in: dictation types
+at its own place, which stays put while you type and move around with
+the keyboard.  You can fill in a form by hand while you dictate the
+note, or dictate into one buffer while you read another.
+
+@table @asis
+@kindex C-c V
+@findex dictate-mark-here
+@item @kbd{C-c V}, @kbd{M-x dictate-mark-here}, or say ``voice mark'' or ``type here''
+From the next phrase on, dictation types at the cursor, in whatever
+buffer it is in now.  The next phrase starts a new sentence or carries
+on the text there, as usual; it is not joined to what you dictated
+before the move.  ``Delete that'' still goes back phrase by phrase,
+also across the move.
+@end table
+
+While dictation types in another buffer, the mode lines of the other
+buffers say where: @samp{● Listening → notes.org}.
+
+It does not work in a meeting, whose transcript stays where the
+meeting started, since the transcript with speakers replaces it.
+
+@node Voice commands
+@chapter Voice commands
+
+@menu
+* Built-in commands::
+* Punctuation::
+* Adding your own::
+* Commands that take what you say next::
+@end menu
+
+@node Built-in commands
+@section Built-in commands
+
+@cindex voice commands
+Say a command on its own, with a short pause before and after it.
+
+@multitable {exclamation mark} {the next phrases go at the cursor, wherever it is now}
+@headitem Say @tab Does
+@item new line @tab starts a new line
+@item new paragraph @tab starts a new paragraph
+@item delete that, scratch that, undo
+@tab deletes the last phrase typed; say it again to go further back
+@item stop dictating @tab stops, like @kbd{C-c v}
+@item voice mark, type here
+@tab the next phrases go at the cursor (@pxref{Typing and dictating at once})
+@item comma, period, full stop, question mark, exclamation mark
+@tab types that mark
+@item colon, semicolon @tab types that mark
+@end multitable
+
+``New line'' and ``new paragraph'' also work in the middle of a phrase
+(``stroke volume new line cardiac output'').  Commands may be heard
+run together or hyphenated (``newline'').
+
+@findex dictate-delete-last
+@findex dictate-stop-dictating
+@kbd{M-x dictate-delete-last} does what ``delete that'' does, and
+@kbd{M-x dictate-stop-dictating} what ``stop dictating'' does.
+
+@node Punctuation
+@section Punctuation
+
+@cindex punctuation, spoken
+Comma, period, full stop, question mark and exclamation mark also work
+as the last words of a phrase: ``chest pain period''.  A spoken mark
+replaces the one the model put at the end of the phrase, so ``chest
+pain period'' gives one full stop, and ``heart rate'' (pause)
+``comma'' gives ``heart rate,''.
+
+The others count only when said on their own, so ``the colon absorbs
+water'' is typed as it is.  The flip side: a phrase that really ends
+in ``time period'' is typed as ``time.''.
+
+@node Adding your own
+@section Adding your own
+
+@vindex dictate-commands
+Commands are in @code{dictate-commands}.  Each entry is the words, then
+a string to type or a function to call where dictation types, then
+where in a phrase the words count:
+
+@table @code
+@item nil
+only on their own, between pauses;
+@item t
+also inside a phrase, for words you would never dictate as text;
+@item end
+also as the last words of a phrase;
+@item rest
+at the start of a phrase, with the rest of it for the function
+(@pxref{Commands that take what you say next}).
+@end table
+
+@lisp
+(add-to-list 'dictate-commands
+             '("new heading" (lambda () (insert "\n* "))))
+;; Say "comma" anywhere in a phrase, not just at its end.
+(setq dictate-commands
+      (cons '("comma" "," t)
+            (assoc-delete-all "comma" (copy-tree dictate-commands))))
+@end lisp
+
+A function runs with point where dictation types and may insert text
+there; the next phrase goes where it leaves point.
+
+@node Commands that take what you say next
+@section Commands that take what you say next
+
+@cindex tasks, by voice
+@cindex org-capture, by voice
+With @code{rest} as the third element, the words start a phrase and
+the rest of the phrase is passed to the function as a string: ``add a
+task, call the pharmacy'' calls it with @code{"call the pharmacy"}.
+It runs in the buffer you are in, not where dictation types, and that
+text stays where it was, so you can file a task, a note or a search
+without leaving what you are writing.  The echo area says what was
+done.  Said on its own (``add a task''), the command is typed as text.
+
+@lisp
+(defun my/dictate-task (text)
+  (let ((org-capture-templates
+         '(("t" "Task" entry (file+headline "~/notes/inbox.org" "Tasks")
+            "* TODO %i" :immediate-finish t))))
+    (org-capture-string text "t")))
+
+(add-to-list 'dictate-commands '("add a task" my/dictate-task rest))
+(add-to-list 'dictate-commands
+             '("look up" (lambda (s)
+                           (browse-url (concat "https://duckduckgo.com/?q="
+                                               (url-hexify-string s))))
+               rest))
+@end lisp
+
+If the function fails, its error is shown and dictation goes on.
+
+@vindex dictate-command-feedback
+@cindex sound, after a command
+@cindex tone
+Since you may not be looking, these commands and ``voice mark'' play a
+short high tone when done and a low one when they failed
+(@code{dictate-command-feedback}).  Set it to a sound file to play that
+instead, to a function called with @code{done} or @code{failed}, or to
+@code{nil} for quiet.  The tones are too short to be taken for speech
+when you use speakers rather than a headset.
+
+@node Fixing what it gets wrong
+@chapter Fixing what it gets wrong
+
+@menu
+* Corrections::
+* Replaying and retranscribing::
+* Vocabulary::
+* Spell checking::
+@end menu
+
+@node Corrections
+@section Corrections
+
+@findex dictate-correct
+@vindex dictate-corrections-file
+@vindex dictate-corrections
+@cindex corrections
+@cindex misheard words
+@table @kbd
+@item M-x dictate-correct
+Put point on a misheard word, or select a phrase, and type what you
+meant: it is fixed there, and in everything you dictate or transcribe
+from then on.
+@end table
+
+Corrections are kept in @file{~/.emacs.d/dictate/corrections.eld}
+(@code{dictate-corrections-file}), as @code{(HEARD . MEANT)} pairs.
+They match whole words in any case; MEANT keeps its own capitals, or
+takes the capital HEARD had.  A correction to nothing drops a word,
+which is handy for ``um''.  You can also set some yourself:
+
+@lisp
+(setq dictate-corrections '(("troponine" . "troponin")
+                            ("tug a" . "toggle")))
+@end lisp
+
+Corrections run before voice commands are looked for, so a command the
+model mishears can be fixed with one: @code{("Neoline" . "new line")}.
+Correct a misheard mark to the command's words (@code{("kama"
+. "comma")}), not to the mark itself, so that it is placed and spaced
+like a spoken mark.
+
+@node Replaying and retranscribing
+@section Replaying and retranscribing
+
+@table @kbd
+@findex dictate-replay
+@item M-x dictate-replay
+Hear the phrase at point again, or the last one.  Run it again to stop.
+
+@findex dictate-retranscribe
+@item M-x dictate-retranscribe
+Transcribe the phrase at point (or the last one) again and replace its
+text, for example after adding a word to the vocabulary.  With
+@kbd{C-u}, say which language it was in.
+@end table
+
+@vindex dictate-recent-phrases
+@cindex privacy of recordings
+These need the audio, so the last 20 phrases are kept
+(@code{dictate-recent-phrases}) in a temporary folder only you can
+read, which is deleted when Emacs exits.  If you dictate patient
+details, keep that in mind; set @code{dictate-recent-phrases} to 0 to
+keep none.
+
+@node Vocabulary
+@section Vocabulary
+
+@vindex dictate-vocabulary
+@vindex dictate-vocabulary-from-corrections
+@cindex vocabulary
+Corrections fix the text after the fact.  To help the recognizer hear
+a word right in the first place, add drug names, eponyms and
+abbreviations to @code{dictate-vocabulary}:
+
+@lisp
+(setq dictate-vocabulary '("troponin" "Takotsubo" "apixaban"))
+@end lisp
+
+What your corrections write is favoured too
+(@code{dictate-vocabulary-from-corrections}), so a word you corrected
+once is heard right more often.
+
+@node Spell checking
+@section Spell checking
+
+@vindex dictate-dictionary
+@cindex spell checker, personal dictionary
+@cindex enchant
+@cindex aspell
+@code{dictate-correct} also adds the words of a correction to your
+spell checker's personal dictionary, so they are not marked as
+misspelt, and says which it added.  Where they go is
+@code{dictate-dictionary}:
+
+@table @asis
+@item @code{ispell} (the default)
+the personal dictionary of the spell checker Emacs uses (aspell,
+hunspell or enchant, as @code{ispell-program-name} says), with only
+the words it does not know yet;
+@item a file name
+a word list, one word per line, with the words not in it yet; for
+example enchant's @file{~/.config/enchant/en_CA.dic}, which GTK apps
+and jinx read;
+@item @code{nil}
+nowhere.
+@end table
+
+@node Several languages
+@chapter Several languages
+
+@vindex dictate-language
+@vindex dictate-languages
+@findex dictate-switch-language
+@cindex languages
+Each phrase is transcribed on its own, so you can switch language in
+the middle of a dictation and the next phrase is heard in the new one.
+@code{dictate-language} is the language you dictate in (@code{"en"} by
+default); @code{nil} lets the model guess, which it does poorly on
+short phrases.
+
+@lisp
+(setq dictate-languages '("en" "fr"))
+;; Switch by voice too: say "switch language" on its own.
+(add-to-list 'dictate-commands '("switch language" dictate-switch-language))
+@end lisp
+
+@table @kbd
+@item M-x dictate-switch-language
+Dictate the next phrases in the next language of
+@code{dictate-languages}.  With @kbd{C-u}, or when there is only one,
+pick any.
+@end table
+
+With more than one language, the mode line shows the current one.
+
+@node Transcribing a file
+@chapter Transcribing a file
+
+@findex dictate-transcribe-file
+@vindex dictate-file-format
+@cindex subtitles
+@cindex transcribing a video
+@kbd{M-x dictate-transcribe-file} transcribes the speech in a video or
+audio file (anything ffmpeg can read: mp4, mkv, webm, mp3, m4a@dots{})
+and writes the transcript beside it: @file{talk.mkv} gives
+@file{talk.txt}.  In Dired the file at point is offered.  It runs in
+the background, the mode line shows @samp{Transcribing…}, and the
+transcript opens when it is done.  An hour of speech takes a couple of
+minutes on a graphics card.
+
+Set @code{dictate-file-format} to @code{"srt"} or @code{"vtt"} for
+subtitles with times instead of plain text.  With @kbd{C-u}, it asks
+for the format and where to write the transcript.  The model
+punctuates the transcript even when @code{dictate-punctuation} is
+@code{spoken}.  Your language, vocabulary, device and corrections
+apply as when dictating.
+
+@vindex dictate-file-speakers
+Set @code{dictate-file-speakers} to @code{t} to label who speaks
+(@pxref{Transcribing a meeting}, for what that needs).
+
+@node Transcribing a meeting
+@chapter Transcribing a meeting
+
+@findex dictate-meeting
+@cindex meetings
+@cindex calls, transcribing
+Open a note, put the cursor where the transcript should go, and run
+@kbd{M-x dictate-meeting} when a call (Teams, Zoom, a phone app)
+starts.  It records what your speakers play (the others) mixed with
+your microphone (you), and types each phrase after a pause, like live
+dictation.  The mode line shows @samp{● Meeting}.  Run it again, or
+press @kbd{C-c v}, to stop.  It stops on its own after 4 hours
+(@code{dictate-meeting-max-seconds}).
+
+Spoken commands are off: someone saying ``new line'' or ``stop
+dictating'' is just typed.  If a headset is plugged in, it records the
+headset, since it follows the default output and input.  Recording
+people needs their consent; tell them.
+
+@cindex speakers, who spoke
+@cindex diarization
+@vindex dictate-meeting-speakers
+@strong{Who spoke.} Live text can't say who is speaking, since each
+phrase is transcribed on its own.  So when you stop, the whole meeting
+is transcribed once more with the speakers told apart (up to four),
+and that replaces the live text:
+
+@example
+Speaker 1: Thank you again, Dr. Lewis. We hope to have you back.
+
+Speaker 2: Thank you for doing this. It's been a pleasure.
+@end example
+
+An hour's meeting takes a few minutes.  If you changed the live text
+during the meeting, nothing is lost: the labelled transcript goes after
+it instead.  Speakers are numbered, not named, and a word or two at a
+change of speaker can land on the wrong side.  Now and then the model
+leaves out capitals and punctuation on a whole recording.
+
+This needs the diarization model, once: @code{nemo-speech pull
+nemotron-diar} (100 MB).  Set @code{dictate-meeting-speakers} to
+@code{nil} to keep the live text only.  The meeting's audio is kept in
+a temporary folder only you can read, and deleted once the speakers
+are labelled.
+
+@vindex dictate-meeting-input-args
+@code{dictate-meeting-input-args} says what is recorded, for
+PulseAudio or PipeWire on GNU/Linux.  On Windows or macOS, set it to
+the ffmpeg arguments for your system's loopback device.
+
+@node Your own steps
+@chapter Your own steps
+
+@vindex dictate-text-functions
+@code{dictate-text-functions} run on each phrase after the corrections
+and before voice commands are looked for.  Each gets the text and
+returns the text to type, or @code{nil} to drop the phrase:
+
+@lisp
+(add-hook 'dictate-text-functions
+          (lambda (text)
+            (replace-regexp-in-string "\\bmilligrams\\b" "mg" text)))
+@end lisp
+
+@vindex dictate-after-insert-hook
+@code{dictate-after-insert-hook} runs after each phrase is typed, with
+the start and end of its text, in the buffer it went into.
+
+@node Settings
+@chapter Settings
+
+Change them with @kbd{M-x customize-group @key{RET} dictate
+@key{RET}}, or in your init file.
+
+@menu
+* Programs and model::
+* Recording::
+* Pauses and phrases::
+* Text::
+* Commands and corrections::
+* Files and meetings::
+@end menu
+
+@node Programs and model
+@section Programs and model
+
+@vtable @code
+@item dictate-program
+@command{nemo-speech}; @code{nil} finds it on @env{PATH} or under
+@code{dictate-nemo-directory}, newest release first.
+@item dictate-model
+The @file{.gguf} model; @code{nil} takes the newest in the
+@file{models/} folder of @code{dictate-nemo-directory}.
+@item dictate-nemo-directory
+Where the two above are looked for; @file{~/.nemo-speech/}.
+@item dictate-device
+@code{"cpu"}, @code{"vulkan"}, @code{"cuda"} or @code{"metal"};
+@code{nil} uses the graphics card when it can.
+@item dictate-extra-args
+More arguments for @code{nemo-speech transcribe}.
+@item dictate-language
+The language you dictate in, @code{"en"}; @code{nil} lets the model
+guess.
+@item dictate-languages
+The languages @code{dictate-switch-language} goes through.
+@end vtable
+
+@node Recording
+@section Recording
+
+@vtable @code
+@item dictate-ffmpeg-program
+ffmpeg, which records.
+@item dictate-microphone
+The microphone; @code{nil} uses the default.  On GNU/Linux a
+PulseAudio source, on Windows a DirectShow device name, on macOS an
+AVFoundation index.
+@item dictate-input-args
+The ffmpeg arguments that say where to record from; @code{nil} builds
+them from the system and @code{dictate-microphone}.
+@item dictate-audio-filter
+An ffmpeg filter on the microphone; the default,
+@code{"highpass=f=100"}, cuts low rumble from fans and hum.
+@item dictate-max-seconds
+The longest recording, 600 seconds.
+@item dictate-stop-timeout
+Seconds to wait for ffmpeg to finish after asking it to stop.
+@item dictate-keep-audio
+When non-@code{nil}, keep the last recording as @file{last.wav} in
+@code{dictate-directory}.
+@item dictate-directory
+@file{~/.emacs.d/dictate/}.
+@item dictate-recent-phrases
+How many phrases keep their audio for replay and retranscribing, 20.
+@item dictate-play-program
+@itemx dictate-play-args
+What plays a phrase, and the tone after a command: @command{ffplay}.
+@end vtable
+
+@node Pauses and phrases
+@section Pauses and phrases
+
+@vtable @code
+@item dictate-live
+Type phrase by phrase, @code{t}; @code{nil} types everything after
+you stop.
+@item dictate-live-pause
+Seconds of quiet that end a phrase, 0.7.
+@item dictate-sentence-pause
+Seconds of pause that end a sentence, 1.5; a shorter pause joins two
+phrases.  @code{nil} never joins.
+@item dictate-live-max-phrase
+The longest phrase, 25 seconds; a longer one is cut.
+@item dictate-live-min-speech
+Seconds of sound a phrase needs, 0.3; shorter ones, like a cough, are
+dropped.
+@item dictate-live-max-gap
+Seconds of quiet sound before a phrase sent with it, 5, so that soft
+words are not lost.
+@item dictate-live-sensitivity
+How much louder than the background noise speech must be, 3.0.
+@item dictate-live-min-level
+The quietest sound counted as speech, 150.
+@item dictate-live-show-level
+Show the loudness and the threshold in the mode line, for tuning.
+@end vtable
+
+@node Text
+@section Text
+
+@vtable @code
+@item dictate-punctuation
+@code{model}: the model punctuates; @code{spoken}: only the marks you
+say are typed.
+@item dictate-smart-spacing
+Fit spaces and capitals to the text around, @code{t}.
+@item dictate-text-functions
+Functions that change each phrase before it is typed.
+@item dictate-after-insert-hook
+Functions run with the start and end of each typed phrase.
+@end vtable
+
+@node Commands and corrections
+@section Commands and corrections
+
+@vtable @code
+@item dictate-commands
+The voice commands.
+@item dictate-command-feedback
+The sound after a command you may not see: @code{tone}, a sound file,
+a function, or @code{nil}.
+@item dictate-corrections
+@code{(HEARD . MEANT)} pairs, besides those learnt.
+@item dictate-corrections-file
+Where @code{dictate-correct} keeps what it learns.
+@item dictate-vocabulary
+Words the recognizer should favour.
+@item dictate-vocabulary-from-corrections
+Favour what corrections write too, @code{t}.
+@item dictate-dictionary
+Where @code{dictate-correct} adds corrected words: @code{ispell}, a
+word list file, or @code{nil}.
+@end vtable
+
+@node Files and meetings
+@section Files and meetings
+
+@vtable @code
+@item dictate-file-format
+What @code{dictate-transcribe-file} writes: @code{"text"},
+@code{"srt"} or @code{"vtt"}.
+@item dictate-file-speakers
+Label who speaks in transcribed files, @code{nil}.
+@item dictate-meeting-input-args
+What @code{dictate-meeting} records, as ffmpeg arguments.
+@item dictate-meeting-max-seconds
+The longest meeting, 4 hours.
+@item dictate-meeting-speakers
+After a meeting, transcribe it again with who spoke, @code{t}.
+@end vtable
+
+@node Troubleshooting
+@chapter Troubleshooting
+
+@table @asis
+@item Transcripts are poor
+@cindex poor transcripts
+Use a headset or a microphone close to your mouth if you have one;
+@kbd{M-x dictate-select-microphone} picks it.  A laptop's built-in
+microphone picks up fan noise and its own vibration.  Add the words it
+gets wrong to the vocabulary (@pxref{Vocabulary}).
+
+@item Text comes out in another language
+Set @code{dictate-language}.
+
+@item Full stops in the middle of sentences
+You paused longer than @code{dictate-sentence-pause}; raise it to 2.0.
+
+@item Sentences run together
+Lower @code{dictate-sentence-pause}, or say ``period''.
+
+@item ``nothing was recorded: @dots{} Could not find audio only device''
+The microphone name is wrong.  Run @kbd{M-x dictate-select-microphone}.
+
+@item ``heard nothing'' every time
+@vindex dictate-keep-audio
+Check the microphone permission (on Windows) and that the right
+microphone is picked.  Set @code{dictate-keep-audio} to @code{t} and
+play @file{~/.emacs.d/dictate/last.wav} to hear what was recorded.
+
+@item Phrases never end, or end in the middle of words
+@cindex pauses, tuning
+Turn on @code{dictate-live-show-level} and watch the two numbers in
+the mode line.  The first (loudness) should be above the second
+(threshold) while you speak and below it in pauses.  With a noisy fan
+or room, raise @code{dictate-live-sensitivity} or
+@code{dictate-live-min-level}; if quiet speech is missed, lower them.
+If you pause a lot mid-sentence, raise @code{dictate-live-pause} to 1.0.
+
+@item ``nemo-speech failed: @dots{}''
+The message ends with what nemo-speech said.  Run @kbd{M-x
+dictate-check} to see which program and model are used.  If the
+graphics card is the problem, set @code{dictate-device} to
+@code{"cpu"}.
+
+@item A voice command is typed as text
+Say it on its own, with a pause before and after, unless it is one
+that works inside a phrase.  If the model mishears it, check the
+transcript and add a correction to the command's words
+(@pxref{Corrections}).
+@end table
+
+Recording uses PulseAudio on GNU/Linux, DirectShow on Windows and
+AVFoundation on macOS.
+
+@node Key Index
+@unnumbered Key Index
+
+@printindex ky
+
+@node Concept Index
+@unnumbered Concept Index
+
+@printindex cp
+
+@bye

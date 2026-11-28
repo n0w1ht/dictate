@@ -25,6 +25,14 @@
 ;;   M-x dictate-replay           hear the phrase at point again
 ;;   M-x dictate-retranscribe     transcribe the phrase at point again
 ;;   M-x dictate-switch-language  dictate the next phrases in another language
+;;   M-x dictate-mark-here        type what you dictate at point from now on
+;;
+;; Without the microphone:
+;;
+;;   M-x dictate-transcribe-file  transcribe a video or audio file into
+;;                                text or subtitles beside it
+;;   M-x dictate-meeting          type a call (speakers and microphone)
+;;                                as it goes on; again to stop
 ;;
 ;; Unpack a NeMo-Speech release (github.com/NVIDIA/NeMo-Speech.cpp)
 ;; into ~/.nemo-speech/ and put orukeet-v0.1.0-f16.gguf (from
@@ -109,6 +117,13 @@ nil lets it choose, which uses the graphics card when it can."
   "More arguments for nemo-speech transcribe."
   :type '(repeat string))
 
+(defcustom dictate-file-format "text"
+  "What `dictate-transcribe-file' writes.
+\"text\" is plain text; \"srt\" and \"vtt\" are subtitles with times."
+  :type '(choice (const :tag "Plain text" "text")
+                 (const :tag "SubRip subtitles" "srt")
+                 (const :tag "WebVTT subtitles" "vtt")))
+
 ;;;;; Recording
 
 (defcustom dictate-ffmpeg-program "ffmpeg"
@@ -139,6 +154,33 @@ from being heard."
 (defcustom dictate-max-seconds 600
   "Stop recording on its own after this many seconds."
   :type 'integer)
+
+(defcustom dictate-meeting-input-args
+  '("-f" "pulse" "-i" "@DEFAULT_MONITOR@" "-f" "pulse" "-i" "@DEFAULT_SOURCE@"
+    "-filter_complex" "amix=inputs=2:duration=longest:normalize=0,highpass=f=100")
+  "Arguments that tell ffmpeg what `dictate-meeting' records.
+The default mixes what the speakers play (the others in a call) with
+the default microphone (you), through PulseAudio or PipeWire.  A
+filter here takes the place of `dictate-audio-filter'."
+  :type '(repeat string))
+
+(defcustom dictate-meeting-max-seconds 14400
+  "Stop transcribing a meeting on its own after this many seconds."
+  :type 'integer)
+
+(defcustom dictate-meeting-speakers t
+  "When non-nil, label who speaks once a meeting is over.
+The whole recording is transcribed again with speaker labels
+\(\"Speaker 1:\"), a blank line between turns, and replaces the text
+typed during the meeting.  If you changed that text meanwhile, the
+labelled transcript goes after it instead.  Needs the diarization
+model: run \"nemo-speech pull nemotron-diar\" once."
+  :type 'boolean)
+
+(defcustom dictate-file-speakers nil
+  "When non-nil, `dictate-transcribe-file' labels who speaks.
+See `dictate-meeting-speakers'."
+  :type 'boolean)
 
 (defcustom dictate-stop-timeout 4
   "Seconds to wait for ffmpeg to finish after asking it to stop."
@@ -220,6 +262,8 @@ when you dictate into the middle of a sentence."
     ("scratch that" dictate-delete-last)
     ("undo" dictate-delete-last)
     ("stop dictating" dictate-stop-dictating)
+    ("voice mark" dictate-mark-here)
+    ("type here" dictate-mark-here)
     ("comma" "," end)
     ("period" "." end)
     ("full stop" "." end)
@@ -237,6 +281,12 @@ middle of a phrase (\"stroke volume new line cardiac output\"), which
 suits words you would never dictate as text; `end' means it also works
 as the last words of a phrase (\"chest pain period\").
 
+`rest' means the words start a phrase and the rest of it is for ACTION,
+a function called with that text as its argument (\"add a task call
+the pharmacy\").  It runs in the selected window's buffer, not where
+dictation types, which stays where it was.  Said on its own, without
+more words, the command is typed as text.
+
 A punctuation mark typed by a command replaces one the model wrote
 just before it, so \"chest pain period\" gives one full stop, not two."
   :type '(repeat (list (string :tag "Words")
@@ -244,7 +294,8 @@ just before it, so \"chest pain period\" gives one full stop, not two."
                                (function :tag "Call"))
                        (choice (const :tag "Only on its own" nil)
                                (const :tag "Also inside a phrase" t)
-                               (const :tag "Also at the end of a phrase" end)))))
+                               (const :tag "Also at the end of a phrase" end)
+                               (const :tag "Followed by words for the function" rest)))))
 
 (defcustom dictate-after-insert-hook nil
   "Hook run after dictated text is inserted.
@@ -274,6 +325,24 @@ and apply as well."
   "File where \\[dictate-correct] keeps the corrections it learns."
   :type 'file)
 
+(defcustom dictate-vocabulary-from-corrections t
+  "When non-nil, the recognizer also favours what your corrections write.
+The MEANT of each correction that has words in it (not \",\" or \"\")
+is passed along with `dictate-vocabulary', so a word you corrected is
+more often heard right in the first place."
+  :type 'boolean)
+
+(defcustom dictate-dictionary 'ispell
+  "Where \\[dictate-correct] adds the words you correct to, for spell checking.
+`ispell': your personal dictionary of ispell (aspell, hunspell or
+enchant, as `ispell-program-name' says), with the words it does not
+know yet.  A file name: a word list, one per line, such as enchant's
+\"~/.config/enchant/en_CA.dic\", with the words not in it yet.
+nil: nowhere."
+  :type '(choice (const :tag "Ispell's personal dictionary" ispell)
+                 (file :tag "Word list file")
+                 (const :tag "Nowhere" nil)))
+
 (defcustom dictate-recent-phrases 20
   "How many recent phrases keep their audio, for \\[dictate-replay].
 The audio is kept in a private temporary folder that is deleted when
@@ -287,6 +356,19 @@ Emacs exits.  0 keeps none: each recording is deleted once transcribed."
 (defcustom dictate-play-args '("-nodisp" "-autoexit" "-loglevel" "quiet")
   "Arguments for `dictate-play-program', before the file name."
   :type '(repeat string))
+
+(defcustom dictate-command-feedback 'tone
+  "How a spoken command whose effect you may not see says it is done.
+That is \"voice mark\" and the commands that take what you say next
+\(`rest' in `dictate-commands').  `tone': a short high tone when done,
+a low one when it failed, played by ffplay (`dictate-play-program').
+A string: a sound file played when done; a failure beeps.  A function
+is called with `done' or `failed'.  nil: quiet.  The echo area says
+what was done in any case."
+  :type '(choice (const :tag "A tone" tone)
+                 (file :tag "Sound file")
+                 (function :tag "Function")
+                 (const :tag "Quiet" nil)))
 
 (defcustom dictate-languages '("en")
   "Languages \\[dictate-switch-language] goes through, as codes like \"fr\".
@@ -306,6 +388,13 @@ With more than one, the mode line shows the language while you dictate."
   process           ; ffmpeg
   marker            ; where the next text goes
   live              ; non-nil to type phrase by phrase
+  meeting           ; non-nil for `dictate-meeting': no spoken commands
+  audio             ; a meeting's whole recording, raw samples, or nil
+  (unsaved nil)     ; its samples not yet written, newest first
+  (unsaved-bytes 0) ; their length
+  start             ; marker where a meeting's text begins
+  typed             ; the meeting's text as dictate last left it
+  edited            ; non-nil once you changed the meeting's text
   stopping cancelled done
   ;; Audio
   (pending "")      ; bytes that do not yet fill a frame
@@ -343,6 +432,9 @@ With more than one, the mode line shows the language while you dictate."
 (defvar dictate--command-session nil
   "The session whose spoken command is being carried out.")
 
+(defvar dictate--marker-moved nil
+  "Set by `dictate-mark-here' when a spoken command moved where text goes.")
+
 (defvar dictate--jobs 0
   "Number of transcriptions running.")
 
@@ -369,9 +461,15 @@ Each is a plist: :wav, the audio file or nil; :language; :start and
      (propertize
       (concat
        (cond ((dictate--session-stopping session) " ● stopping")
+             ((dictate--session-meeting session) " ● Meeting")
              ((not (dictate--session-live session)) " ● Dictating")
              ((dictate--session-frames session) " ● Hearing you")
              (t " ● Listening"))
+       ;; In other buffers, say where the text goes.
+       (let* ((marker (dictate--session-marker session))
+              (buffer (and marker (marker-buffer marker))))
+         (when (and buffer (not (eq buffer (current-buffer))))
+           (format " → %s" (buffer-name buffer))))
        (when (cdr dictate-languages)
          (format " [%s]" (or dictate-language "auto")))
        (when (and dictate-live-show-level (dictate--session-live session))
@@ -566,15 +664,23 @@ Use \\[customize-variable] `dictate-microphone' to keep the choice."
 (defconst dictate--noise-percentile 0.2
   "Fraction of recent frames assumed to be background noise or quieter.")
 
-(defun dictate--start ()
-  "Start recording at point."
+(defun dictate--start (&optional meeting)
+  "Start recording at point.
+With MEETING, record `dictate-meeting-input-args' phrase by phrase."
   (let* ((ffmpeg (dictate--ffmpeg))
          (_ (dictate--program))
          (_ (dictate--model))
-         (input (dictate--input-arguments))
+         (input (if meeting dictate-meeting-input-args (dictate--input-arguments)))
          (log (get-buffer-create " *dictate-ffmpeg*"))
          (session (dictate--session-create
-                   :marker (copy-marker (point)) :live dictate-live)))
+                   :marker (copy-marker (point))
+                   :live (or meeting dictate-live)
+                   :meeting meeting
+                   :start (and meeting dictate-meeting-speakers (copy-marker (point)))
+                   :audio (and meeting dictate-meeting-speakers
+                               (make-temp-file
+                                (expand-file-name "meeting-" (dictate--audio-directory))
+                                nil ".raw")))))
     (with-current-buffer log (erase-buffer))
     (setf (dictate--session-process session)
           (make-process
@@ -582,10 +688,13 @@ Use \\[customize-variable] `dictate-microphone' to keep the choice."
            :command (append (list ffmpeg "-hide_banner" "-loglevel" "error"
                                   "-nostats")
                             input
-                            (list "-t" (number-to-string dictate-max-seconds)
+                            (list "-t" (number-to-string
+                                        (if meeting dictate-meeting-max-seconds
+                                          dictate-max-seconds))
                                   "-ac" "1" "-ar" "16000")
                             (when (and dictate-audio-filter
-                                       (not (string-empty-p dictate-audio-filter)))
+                                       (not (string-empty-p dictate-audio-filter))
+                                       (not meeting))
                               (list "-af" dictate-audio-filter))
                             (list "-f" "s16le" "-"))
            :connection-type 'pipe
@@ -599,9 +708,12 @@ Use \\[customize-variable] `dictate-microphone' to keep the choice."
     (setq dictate--recording session
           dictate--last-session session)
     (dictate--update-mode-line)
-    (message "Dictate: speak now%s; %s stops"
-             (if dictate-live ", the text comes after each pause" "")
-             (substitute-command-keys "\\[dictate-toggle]"))))
+    (if meeting
+        (message "Dictate: transcribing the meeting; %s stops"
+                 (substitute-command-keys "\\[dictate-meeting]"))
+      (message "Dictate: speak now%s; %s stops"
+               (if dictate-live ", the text comes after each pause" "")
+               (substitute-command-keys "\\[dictate-toggle]")))))
 
 (defun dictate--stop (&optional cancel)
   "Ask ffmpeg to stop recording.
@@ -624,6 +736,11 @@ With CANCEL, throw away what was not typed yet."
   "Take the samples in STRING, sent by ffmpeg for SESSION."
   (when (multibyte-string-p string)
     (setq string (string-to-unibyte string)))
+  (when (dictate--session-audio session)
+    (push string (dictate--session-unsaved session))
+    (when (> (cl-incf (dictate--session-unsaved-bytes session) (length string))
+             (* 10 32000))                ; every 10 seconds
+      (dictate--save-audio session)))
   (if (not (dictate--session-live session))
       (push string (dictate--session-chunks session))
     (let* ((data (concat (dictate--session-pending session) string))
@@ -818,6 +935,17 @@ each time it rises."
     (let ((coding-system-for-write 'no-conversion))
       (write-region nil nil wav nil 'silent))))
 
+(defun dictate--vocabulary ()
+  "Return the phrases the recognizer should favour.
+They are `dictate-vocabulary' and, with
+`dictate-vocabulary-from-corrections', what the corrections write."
+  (delete-dups
+   (append dictate-vocabulary
+           (when dictate-vocabulary-from-corrections
+             (seq-filter (lambda (meant) (string-match-p "[[:alpha:]]" meant))
+                         (mapcar #'cdr (append dictate-corrections
+                                               (dictate--learned-corrections))))))))
+
 (defun dictate--enqueue (session data &optional gap)
   "Save DATA as a WAV file and queue it for transcription in SESSION.
 GAP is the seconds of quiet before it, or nil when unknown."
@@ -842,7 +970,7 @@ GAP is the seconds of quiet before it, or nil when unknown."
           (when (eq dictate-punctuation 'spoken) (list "--no-punctuation"))
           (when dictate-device (list "--device" dictate-device))
           (mapcan (lambda (phrase) (list "--speech-context" phrase))
-                  dictate-vocabulary)
+                  (dictate--vocabulary))
           dictate-extra-args))
 
 (defun dictate--next (session)
@@ -863,7 +991,105 @@ Phrases are transcribed one at a time, so they are typed in order."
                (dictate--type-phrase (dictate--process-text text) session item))
              (dictate--next session)))))
        ((dictate--session-done session)
+        (when (dictate--session-audio session)
+          (dictate--label-speakers session))
         (set-marker (dictate--session-marker session) nil))))))
+
+;;;; Who spoke, in a meeting
+
+(defun dictate--meeting-text (session)
+  "Return the text typed so far in SESSION's meeting, or nil."
+  (let ((start (dictate--session-start session))
+        (end (dictate--session-marker session)))
+    (when (and (marker-buffer start) (marker-buffer end))
+      (with-current-buffer (marker-buffer start)
+        (buffer-substring-no-properties start end)))))
+
+(defun dictate--check-meeting-text (session)
+  "Note whether the meeting's text in SESSION was changed by hand."
+  (when (and (dictate--session-start session)
+             (not (equal (dictate--meeting-text session)
+                         (or (dictate--session-typed session) ""))))
+    (setf (dictate--session-edited session) t)))
+
+(defun dictate--save-audio (session)
+  "Add the samples SESSION has not written yet to its recording."
+  (when-let* ((chunks (dictate--session-unsaved session)))
+    (let ((coding-system-for-write 'no-conversion))
+      (write-region (apply #'concat (nreverse chunks)) nil
+                    (dictate--session-audio session) t 'silent))
+    (setf (dictate--session-unsaved session) nil
+          (dictate--session-unsaved-bytes session) 0)))
+
+(defun dictate--label-speakers (session)
+  "Transcribe SESSION's whole meeting again, with who speaks.
+The result replaces the text typed during the meeting, unless that
+was changed in the meantime: then it goes after it."
+  (let* ((raw (dictate--session-audio session))
+         (start (dictate--session-start session))
+         (end (copy-marker (dictate--session-marker session) t))
+         (buffer (marker-buffer start))
+         (edited (progn (dictate--check-meeting-text session)
+                        (dictate--session-edited session)))
+         (wav (concat (file-name-sans-extension raw) ".wav"))
+         (txt (concat (file-name-sans-extension raw) ".txt"))
+         (finish
+          (lambda (failure)
+            (dolist (f (list raw wav txt)) (ignore-errors (delete-file f)))
+            (set-marker start nil)
+            (set-marker end nil)
+            (setq dictate--jobs (max 0 (1- dictate--jobs)))
+            (dictate--update-mode-line)
+            (when failure
+              (message "Dictate: could not label the speakers: %s" failure)))))
+    (dictate--save-audio session)
+    (setf (dictate--session-audio session) nil)
+    (if (or (dictate--session-cancelled session)
+            (not (buffer-live-p buffer))
+            (< (or (file-attribute-size (file-attributes raw)) 0) 32000))
+        (progn (cl-incf dictate--jobs) (funcall finish nil))
+      (cl-incf dictate--jobs)
+      (dictate--update-mode-line)
+      (message "Dictate: the meeting is typed; now labelling who spoke…")
+      (let ((arguments (let ((dictate-punctuation 'model))
+                         (append (dictate--arguments wav)
+                                 (list "--diarize" "--format" "text" "--output" txt)))))
+        (dictate--run
+         "dictate-convert"
+         (list (dictate--ffmpeg) "-hide_banner" "-loglevel" "error" "-nostdin" "-y"
+               "-f" "s16le" "-ar" "16000" "-ac" "1" "-i" raw wav)
+         (lambda (failure)
+           (if failure
+               (funcall finish (concat "ffmpeg: " failure))
+             (dictate--run
+              "dictate-speakers" (cons (dictate--program) arguments)
+              (lambda (failure)
+                (unless (or failure (file-exists-p txt))
+                  (setq failure "nemo-speech wrote no transcript"))
+                (unless failure
+                  (dictate--correct-transcript txt)
+                  (let ((text (with-temp-buffer
+                                (let ((coding-system-for-read 'utf-8))
+                                  (insert-file-contents txt))
+                                (string-trim (buffer-string)))))
+                    (if (not (buffer-live-p buffer))
+                        (progn (kill-new text)
+                               (message "Dictate: the note was closed; the labelled transcript is in the kill ring"))
+                      (with-current-buffer buffer
+                        (save-excursion
+                          ;; The session's marker is gone by now: compare to END.
+                          (if (and (not edited)
+                                   (equal (buffer-substring-no-properties start end)
+                                          (or (dictate--session-typed session) "")))
+                              ;; Keep the space or line typed before it.
+                              (progn (goto-char start)
+                                     (skip-chars-forward " \t\n" end)
+                                     (delete-region (point) end)
+                                     (insert text))
+                            (goto-char end)
+                            (insert "\n\n" text))))
+                      (message "Dictate: speakers labelled"))))
+                (funcall finish failure))))))))))
 
 (defun dictate--transcribe (wav callback)
   "Turn WAV into text and call CALLBACK with the text.
@@ -1009,22 +1235,30 @@ buffer cannot be changed, the text goes to the kill ring."
    ((string-empty-p text)
     (unless (dictate--session-live session)
       (message "Dictate: heard nothing")))
+   ;; In a meeting, "new line" or "stop dictating" is just something said.
+   ((dictate--session-meeting session)
+    (dictate--insert-text text session gap))
    (t
     (let ((first t))
       (dolist (item (dictate--parse-commands text))
-        (if (stringp item)
-            (dictate--insert-text item session (and first gap))
-          (dictate--run-command (cdr item) session))
+        (cond ((stringp item)
+               (dictate--insert-text item session (and first gap)))
+              ((eq (car item) 'rest)
+               (apply #'dictate--run-rest-command session (cdr item)))
+              (t (dictate--run-command (cdr item) session)))
         (setq first nil))))))
 
 (defun dictate--type-phrase (text session item)
   "Type TEXT, the transcript of the queued ITEM, for SESSION.
 Then remember the phrase, with its audio, for `dictate-replay'."
+  (dictate--check-meeting-text session)
   (let* ((marker (dictate--session-marker session))
          (start (and text (not (string-empty-p text))
                      (not (dictate--read-only-p session))
                      (copy-marker marker))))
     (dictate--insert text session (plist-get item :gap))
+    (when (dictate--session-start session)
+      (setf (dictate--session-typed session) (dictate--meeting-text session)))
     (dictate--remember (plist-get item :wav) (plist-get item :language)
                        start
                        (and start (marker-buffer marker) (copy-marker marker)))))
@@ -1173,20 +1407,38 @@ new-line)."
 
 (defun dictate--parse-commands (text)
   "Split TEXT into strings to type and (command . ACTION) items.
-A phrase that is nothing but a command is that command.  Commands
-marked to work anywhere are also found inside phrases, and those
-marked `end' as its last words."
+A phrase that is nothing but a command is that command.  A phrase
+that starts with a command marked `rest' is (rest WORDS ACTION REST),
+REST being the words said after it.  Commands marked to work anywhere
+are also found inside phrases, and those marked `end' as its last
+words."
   (let* ((case-fold-search t)
+         (rest-text nil)
          (whole (seq-find
                  (lambda (c)
-                   (string-match-p
-                    (concat "\\`[[:space:][:punct:]]*"
-                            (dictate--command-regexp (car c))
-                            "[[:space:][:punct:]]*\\'")
-                    text))
-                 dictate-commands)))
-    (if whole
-        (list (cons 'command (nth 1 whole)))
+                   (and (not (eq (nth 2 c) 'rest))
+                        (string-match-p
+                         (concat "\\`[[:space:][:punct:]]*"
+                                 (dictate--command-regexp (car c))
+                                 "[[:space:][:punct:]]*\\'")
+                         text)))
+                 dictate-commands))
+         (rest (and (not whole)
+                    (seq-find
+                     (lambda (c)
+                       (and (eq (nth 2 c) 'rest)
+                            (string-match
+                             (concat "\\`[[:space:][:punct:]]*"
+                                     (dictate--command-regexp (car c))
+                                     "[[:space:][:punct:]]*"
+                                     "\\([[:alnum:]]\\(?:.\\|\n\\)*?\\)[[:space:].]*\\'")
+                             text)
+                            (setq rest-text (match-string 1 text))))
+                     dictate-commands))))
+    (cond
+     (whole (list (cons 'command (nth 1 whole))))
+     (rest (list (list 'rest (car rest) (nth 1 rest) rest-text)))
+     (t
       (let ((items nil) (pos 0) (done nil))
         (while (not done)
           (let ((best nil) (best-start nil) (best-end nil))
@@ -1207,7 +1459,7 @@ marked `end' as its last words."
               (push (cons 'command (nth 1 best)) items)
               (setq pos best-end))))
         (setq items (dictate--split-end (string-trim (substring text pos)) items))
-        (nreverse items)))))
+        (nreverse items))))))
 
 (defun dictate--split-end (text items)
   "Push TEXT onto ITEMS, splitting off a command it ends with.
@@ -1264,19 +1516,86 @@ called with point where dictation types."
           (dictate--put action session)
           (setf (dictate--session-period session) nil)))))
    ((functionp action)
-    (let ((dictate--command-session session)
-          (marker (dictate--session-marker session)))
+    (let* ((dictate--command-session session)
+           (dictate--marker-moved nil)
+           (marker (dictate--session-marker session))
+           (buffer (marker-buffer marker)))
       (if (dictate--read-only-p session)
           (funcall action)
-        (with-current-buffer (marker-buffer marker)
+        (with-current-buffer buffer
           (let ((at-point (= (point) marker)))
             (save-excursion
               (goto-char marker)
               (funcall action)
-              (when (marker-buffer marker)
+              ;; The next text goes where the command left point, unless
+              ;; it moved the marker itself (`dictate-mark-here').
+              (when (and (eq (marker-buffer marker) buffer)
+                         (not dictate--marker-moved))
                 (set-marker marker (point))))
-            (when (and at-point (marker-buffer marker))
+            (when (and at-point (eq (marker-buffer marker) buffer))
               (goto-char marker)))))))))
+
+(defun dictate--run-rest-command (session words action text)
+  "Call ACTION, the spoken command WORDS, with TEXT, the words after them.
+It runs in the selected window's buffer; SESSION's text stays where it
+was.  An error is shown, not raised, so dictation goes on."
+  (let ((dictate--command-session session))
+    (condition-case err
+        (progn
+          (with-current-buffer (window-buffer (selected-window))
+            (funcall action text))
+          (message "Dictate: %s: %s" (downcase words) text)
+          (dictate--feedback 'done))
+      (error (message "Dictate: \"%s\" failed: %s"
+                      (downcase words) (error-message-string err))
+             (dictate--feedback 'failed)))))
+
+(defun dictate--feedback (result)
+  "Let you hear RESULT, `done' or `failed', of a spoken command.
+See `dictate-command-feedback'."
+  (let ((feedback dictate-command-feedback))
+    (cond
+     ((null feedback))
+     ((and (functionp feedback) (not (eq feedback 'tone)))
+      (funcall feedback result))
+     (t
+      (let ((player (executable-find dictate-play-program))
+            (sound (cond ((stringp feedback)
+                          (and (eq result 'done) (list (expand-file-name feedback))))
+                         ((string-match-p "ffplay" dictate-play-program)
+                          (list "-f" "lavfi"
+                                (if (eq result 'done)
+                                    "sine=frequency=880:duration=0.1"
+                                  "sine=frequency=220:duration=0.25"))))))
+        (unless (and player sound
+                     (ignore-errors
+                       (make-process :name "dictate-feedback"
+                                     :command (append (list player) dictate-play-args sound)
+                                     :noquery t)))
+          (ding t)))))))
+
+(defun dictate-mark-here ()
+  "Type what you dictate from now on at the cursor, not where it went so far.
+Move to another place, or buffer, and run this, or say \"voice mark\"
+or \"type here\": the next phrase goes at point in the selected window.
+You can go on typing elsewhere meanwhile."
+  (interactive)
+  (let ((session (or dictate--command-session dictate--recording))
+        (window (selected-window)))
+    (cond
+     ((not session) (user-error "Dictate: not dictating"))
+     ((dictate--session-meeting session)
+      (user-error "Dictate: a meeting's transcript stays where it started"))
+     (t
+      (set-marker (dictate--session-marker session)
+                  (window-point window) (window-buffer window))
+      (setf (dictate--session-period session) nil
+            (dictate--session-copied session) nil)
+      (when dictate--command-session
+        (setq dictate--marker-moved t)
+        (dictate--feedback 'done))
+      (dictate--update-mode-line)
+      (message "Dictate: typing here, in %s" (buffer-name (window-buffer window)))))))
 
 (defun dictate--typed-p (session pos)
   "Return non-nil when the character at POS was typed by SESSION."
@@ -1455,6 +1774,73 @@ the phrase was in; otherwise the language it was dictated in is used."
       (cons (region-beginning) (region-end))
     (bounds-of-thing-at-point 'word)))
 
+(declare-function ispell-set-spellchecker-params "ispell" ())
+(declare-function ispell-accept-buffer-local-defs "ispell" ())
+(declare-function ispell--run-on-word "ispell" (word))
+(declare-function ispell-send-string "ispell" (string))
+(declare-function ispell-pdict-save "ispell" (&optional no-query force-save))
+(defvar ispell-pdict-modified-p)
+(defvar ispell-filter)
+
+(defun dictate--words (text)
+  "Return the words in TEXT a spell checker could know, of two letters or more."
+  (seq-filter (lambda (word) (string-match-p "\\`[[:alpha:]].*[[:alpha:]]\\'" word))
+              (split-string text "[^[:alpha:]'-]+" t "['-]+")))
+
+(defun dictate--add-to-ispell (words)
+  "Add those of WORDS ispell does not know to its personal dictionary.
+Return the words added."
+  (require 'ispell)
+  (with-temp-buffer
+    (ispell-set-spellchecker-params)
+    (ispell-accept-buffer-local-defs)
+    ;; It answers t for a known word, its root (a string) for a known
+    ;; form, and a list of guesses for one it does not know.
+    (let ((added (seq-filter (lambda (word)
+                               (setq ispell-filter nil) ; else it keeps the last answer
+                               (consp (ispell--run-on-word word)))
+                             (delete-dups (copy-sequence words)))))
+      (when added
+        (dolist (word added)
+          (ispell-send-string (concat "*" word "\n")))
+        (setq ispell-pdict-modified-p t)
+        (ispell-pdict-save t))
+      added)))
+
+(defun dictate--add-to-word-list (words file)
+  "Add those of WORDS not yet in FILE, a word list, one per line.
+Return the words added."
+  (let* ((file (expand-file-name file))
+         (known (and (file-exists-p file)
+                     (with-temp-buffer
+                       (insert-file-contents file)
+                       (split-string (buffer-string) "\n" t))))
+         (added (seq-difference (delete-dups (copy-sequence words)) known)))
+    (when added
+      (make-directory (file-name-directory file) t)
+      (with-temp-buffer
+        (when (file-exists-p file)
+          (insert-file-contents file)
+          (goto-char (point-max))
+          (unless (bolp) (insert "\n")))
+        (insert (mapconcat #'identity added "\n") "\n")
+        (write-region nil nil file nil 'silent)))
+    added))
+
+(defun dictate--add-to-dictionary (meant)
+  "Add the words of MEANT to `dictate-dictionary'; return those added.
+A spell checker that fails is reported, not raised."
+  (let ((words (dictate--words meant)))
+    (when (and words dictate-dictionary)
+      (condition-case err
+          (if (eq dictate-dictionary 'ispell)
+              (dictate--add-to-ispell words)
+            (dictate--add-to-word-list words dictate-dictionary))
+        (error (message "Dictate: could not add %s to the dictionary: %s"
+                        (string-join words ", ") (error-message-string err))
+               (sit-for 1)
+               nil)))))
+
 ;;;###autoload
 (defun dictate-correct (heard meant)
   "Replace HEARD with MEANT here, and in everything dictated from now on.
@@ -1487,7 +1873,11 @@ MEANT may be empty, to drop a word such as \"um\"."
                                                                      heard nil nil t)))
                                  (dictate--learned-corrections))))
     (dictate--write-corrections (append corrections (list (cons heard meant)))))
-  (message "Dictate: \"%s\" will be written \"%s\" from now on" heard meant))
+  (let ((added (dictate--add-to-dictionary meant)))
+    (message "Dictate: \"%s\" will be written \"%s\" from now on%s" heard meant
+             (if added
+                 (format "; added %s to the dictionary" (string-join added ", "))
+               ""))))
 
 ;;;###autoload
 (defun dictate-switch-language (&optional language)
@@ -1509,6 +1899,131 @@ a spoken command: (\"switch language\" dictate-switch-language)."
   (dictate--update-mode-line)
   (message "Dictate: now in %s" (or language "any language (detected)")))
 
+;;;; Transcribing files
+
+(declare-function dired-get-filename "dired")
+
+(defconst dictate--file-extensions '(("text" . "txt") ("srt" . "srt") ("vtt" . "vtt"))
+  "The file name extension of each transcript format.")
+
+(defun dictate--transcript-file (file format)
+  "Return the transcript of FILE in FORMAT: beside FILE, with its extension."
+  (concat (file-name-sans-extension file) "."
+          (cdr (assoc format dictate--file-extensions))))
+
+(defun dictate--correct-transcript (file)
+  "Make the corrections in the transcript FILE.
+Subtitle numbers and times are left alone."
+  (when (append dictate-corrections (dictate--learned-corrections))
+    (with-temp-buffer
+      (let ((coding-system-for-read 'utf-8)
+            (coding-system-for-write 'utf-8))
+        (insert-file-contents file)
+        (goto-char (point-min))
+        (while (not (eobp))
+          (let* ((line (buffer-substring (line-beginning-position) (line-end-position)))
+                 (fixed (if (string-match-p "\\`\\(?:[0-9]*\\|WEBVTT.*\\|.*-->.*\\)\\'" line)
+                            line
+                          (dictate--apply-corrections line))))
+            (unless (equal fixed line)
+              (delete-region (line-beginning-position) (line-end-position))
+              (insert fixed)))
+          (forward-line 1))
+        (write-region nil nil file nil 'silent)))))
+
+(defun dictate--run (name command callback)
+  "Run COMMAND in the background as process NAME.
+Call CALLBACK with nil when it succeeds, or else with the last
+lines it printed."
+  (let ((out (generate-new-buffer (format " *%s*" name))))
+    (make-process
+     :name name
+     :buffer out
+     :command command
+     :connection-type 'pipe
+     :coding 'utf-8
+     :noquery t
+     :sentinel
+     (lambda (process _event)
+       (unless (process-live-p process)
+         (let ((failure (unless (zerop (process-exit-status process))
+                          (dictate--tail out))))
+           (kill-buffer out)
+           (funcall callback failure)))))))
+
+;;;###autoload
+(defun dictate-transcribe-file (file &optional format output)
+  "Transcribe the speech in FILE, a video or audio file.
+The transcript is written in FORMAT, by default `dictate-file-format',
+to OUTPUT, by default beside FILE with the format's extension, and
+shown when it is done.  It runs in the background; the corrections of
+`dictate-correct' are made in it.  Interactively, in Dired the file at
+point is offered, and with a prefix argument you are asked for the
+format and where to write the transcript."
+  (interactive
+   (let* ((here (and (derived-mode-p 'dired-mode) (dired-get-filename nil t)))
+          (file (expand-file-name
+                 (read-file-name "Transcribe file: " nil here t
+                                 (and here (file-name-nondirectory here)))))
+          (format (if current-prefix-arg
+                      (completing-read "Format: " dictate--file-extensions nil t
+                                       nil nil dictate-file-format)
+                    dictate-file-format))
+          (output (dictate--transcript-file file format)))
+     (when current-prefix-arg
+       (setq output (read-file-name "Write the transcript to: "
+                                    (file-name-directory output) nil nil
+                                    (file-name-nondirectory output))))
+     (when (and (file-exists-p output)
+                (not (y-or-n-p (format "%s exists; replace it? "
+                                       (abbreviate-file-name output)))))
+       (user-error "Dictate: nothing transcribed"))
+     (list file format output)))
+  (setq file (expand-file-name file)
+        format (or format dictate-file-format))
+  (unless (assoc format dictate--file-extensions)
+    (user-error "Dictate: unknown format %s; use text, srt or vtt" format))
+  (unless (file-readable-p file)
+    (user-error "Dictate: cannot read %s" file))
+  (setq output (expand-file-name (or output (dictate--transcript-file file format))))
+  (let* ((ffmpeg (dictate--ffmpeg))
+         (program (dictate--program))
+         (name (file-name-nondirectory file))
+         ;; make-temp-file makes it readable by its owner only.
+         (wav (progn (dictate--model) (make-temp-file "dictate-file-" nil ".wav")))
+         ;; A whole recording is punctuated by the model: nobody said "period".
+         (arguments (let ((dictate-punctuation 'model))
+                      (append (dictate--arguments wav)
+                              (when dictate-file-speakers (list "--diarize"))
+                              (list "--format" format "--output" output))))
+         (done
+          (lambda (failure)
+            (ignore-errors (delete-file wav))
+            (setq dictate--jobs (max 0 (1- dictate--jobs)))
+            (dictate--update-mode-line)
+            (if failure
+                (message "Dictate: could not transcribe %s: %s" name failure)
+              (dictate--correct-transcript output)
+              (let ((buffer (find-buffer-visiting output)))
+                (if buffer
+                    (with-current-buffer buffer (revert-buffer t t t))
+                  (setq buffer (find-file-noselect output)))
+                (display-buffer buffer))
+              (message "Dictate: transcribed %s to %s"
+                       name (abbreviate-file-name output))))))
+    (cl-incf dictate--jobs)
+    (dictate--update-mode-line)
+    (message "Dictate: transcribing %s…" name)
+    ;; nemo-speech reads only WAV: 16 kHz mono, like the microphone.
+    (dictate--run "dictate-convert"
+                  (list ffmpeg "-hide_banner" "-loglevel" "error" "-nostdin" "-y"
+                        "-i" file "-vn" "-ac" "1" "-ar" "16000" wav)
+                  (lambda (failure)
+                    (if failure
+                        (funcall done (concat "ffmpeg: " failure))
+                      (dictate--run "dictate-transcribe-file"
+                                    (cons program arguments) done))))))
+
 ;;;; Commands
 
 ;;;###autoload
@@ -1523,6 +2038,19 @@ When `dictate-live' is non-nil, each phrase is typed after you pause."
     (when (and buffer-read-only (not (minibufferp)))
       (message "Dictate: this buffer is read-only, the text will go to the kill ring"))
     (dictate--start)))
+
+;;;###autoload
+(defun dictate-meeting ()
+  "Transcribe a meeting at point as it goes on, or stop.
+What the speakers play and what the microphone hears are typed phrase
+by phrase, as in live dictation, but nothing said is taken for a
+spoken command.  See `dictate-meeting-input-args'."
+  (interactive)
+  (if dictate--recording
+      (dictate-toggle)
+    (when (and buffer-read-only (not (minibufferp)))
+      (user-error "Dictate: this buffer is read-only; open a note to transcribe into"))
+    (dictate--start t)))
 
 ;;;###autoload
 (defun dictate-cancel ()
@@ -1592,6 +2120,31 @@ When `dictate-live' is non-nil, each phrase is typed after you pause."
                 " to start dictating and again to stop.\n")
         (special-mode))
       (display-buffer (current-buffer)))))
+
+;;;; The manual
+
+(defconst dictate--doc-directory
+  (expand-file-name "doc" (file-name-directory (or load-file-name buffer-file-name "")))
+  "The folder of dictate's Info manual.")
+
+(declare-function info-initialize "info")
+(defvar Info-directory-list)
+
+(defun dictate--add-manual ()
+  "Let Info find dictate's manual, so that C-h R dictate shows it."
+  (when (file-exists-p (expand-file-name "dictate.info" dictate--doc-directory))
+    (info-initialize)
+    (add-to-list 'Info-directory-list dictate--doc-directory t)))
+
+(with-eval-after-load 'info (dictate--add-manual))
+
+;;;###autoload
+(defun dictate-manual ()
+  "Show dictate's manual."
+  (interactive)
+  (require 'info)
+  (dictate--add-manual)
+  (info "dictate"))
 
 (provide 'dictate)
 ;;; dictate.el ends here

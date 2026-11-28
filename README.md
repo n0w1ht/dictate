@@ -54,6 +54,20 @@ longer (1.5 seconds) between sentences, or say "period".
    `M-x dictate-select-microphone` and pick one; to keep the choice, add
    the line it shows to your init file.
 
+The full manual is in Info: `C-h R dictate` (or `M-x dictate-manual`).
+For `C-h R` to find it before dictate has loaded, add to the
+`use-package` form:
+
+```elisp
+  :init
+  (with-eval-after-load 'info
+    (info-initialize)
+    (add-to-list 'Info-directory-list
+                 (expand-file-name "lisp/dictate/doc/" user-emacs-directory) t))
+```
+
+After editing `doc/dictate.texi`, rebuild it with `make info`.
+
 ## Use
 
 - `C-c v`: start dictating at the cursor. The mode line shows
@@ -66,7 +80,11 @@ longer (1.5 seconds) between sentences, or say "period".
   dashboard) the text goes to the kill ring instead; paste it with `C-y`.
 - You can keep working while it transcribes. The text goes where the
   cursor was when you started (each phrase after the last), even if you
-  moved.
+  moved. Other buffers' mode lines say where: **● Listening → notes.org**.
+- To move it, go to the new place (another buffer is fine) and say
+  "voice mark" or "type here", or run `M-x dictate-mark-here`: the next
+  phrase goes at the cursor. So you can type one thing while dictating
+  another, e.g. fill in a form by hand while you dictate the note.
 - Text is fitted to its surroundings: a space is added where needed, a
   new sentence or line starts with a capital, and when you dictate into
   the middle of a sentence the first word stays lower case.
@@ -117,6 +135,21 @@ abbreviations to `dictate-vocabulary`:
 (setq dictate-vocabulary '("troponin" "Takotsubo" "apixaban"))
 ```
 
+What your corrections write is favoured too, so a word you corrected
+once is heard right more often (`dictate-vocabulary-from-corrections`).
+
+`dictate-correct` also adds the words of a correction to your spell
+checker's personal dictionary, so they are not marked as misspelt: by
+default ispell's (aspell, hunspell or enchant, whichever Emacs uses),
+with only the words it doesn't know yet. To use a word list instead,
+such as enchant's, which GTK apps and jinx read:
+
+```elisp
+(setq dictate-dictionary "~/.config/enchant/en_CA.dic")
+```
+
+Set it to nil to leave dictionaries alone.
+
 Replay and retranscribe need the audio, so the last 20 phrases are kept
 (`dictate-recent-phrases`) in a temporary folder only you can read,
 which is deleted when Emacs exits. If you dictate patient details, keep
@@ -134,6 +167,66 @@ the middle of a dictation and the next phrase is heard in the new one:
 ```
 
 The mode line then shows the language while you dictate.
+
+### Transcribing a video or recording
+
+`M-x dictate-transcribe-file` transcribes the speech in a video or
+audio file (anything ffmpeg can read: mp4, mkv, webm, mp3, m4a…) and
+writes the transcript beside it: `talk.mkv` gives `talk.txt`. In Dired
+the file at point is offered. It runs in the background, the mode line
+shows **Transcribing…**, and the transcript opens when it is done. An
+hour of speech takes a couple of minutes on a graphics card.
+
+Set `dictate-file-format` to `"srt"` or `"vtt"` for subtitles with
+times instead of plain text. With `C-u`, it asks for the format and
+where to write the transcript. The model punctuates the transcript even
+when `dictate-punctuation` is `spoken`. `dictate-language`,
+`dictate-vocabulary`, `dictate-device` and your corrections apply as
+when dictating.
+
+### Transcribing a meeting as it goes on
+
+Open a note, put the cursor where the transcript should go, and run
+`M-x dictate-meeting` when a call (Teams, Zoom, a phone app) starts. It
+records what your speakers play, the others, mixed with your
+microphone, you, and types each phrase after a pause, like live
+dictation. The mode line shows **● Meeting**. Run it again (or press
+`C-c v`) to stop. It stops on its own after 4 hours
+(`dictate-meeting-max-seconds`).
+
+Spoken commands are off: someone saying "new line" or "stop dictating"
+is just typed. If a headset is plugged in,
+it records the headset, since it follows the default output and input.
+Recording people needs their consent; tell them.
+
+**Who spoke.** Live text can't say who is speaking: each phrase is
+transcribed on its own. So when you stop, the whole meeting is
+transcribed once more with the speakers told apart (up to four), and
+that replaces the live text:
+
+```
+Speaker 1: Thank you again, Dr. Lewis. We hope to have you back.
+
+Speaker 2: Thank you for doing this. It's been a pleasure.
+```
+
+An hour's meeting takes a few minutes; the mode line shows
+**Transcribing…** meanwhile. If you changed the live text during the
+meeting, nothing is lost: the labelled transcript goes after it instead.
+Speakers are numbered, not named, and a word or two at a change of
+speaker can land on the wrong side. Now and then the model leaves out
+capitals and punctuation on a whole recording, more often when it
+starts in the middle of a sentence. This needs the diarization model, once:
+`nemo-speech pull nemotron-diar` (100 MB). Set `dictate-meeting-speakers`
+to nil to keep the live text only; set `dictate-file-speakers` to t to
+label speakers in `dictate-transcribe-file` too.
+
+The meeting's audio is kept in a temporary folder only you can read,
+and deleted once the speakers are labelled.
+
+`dictate-meeting-input-args` says what is recorded, for PulseAudio or
+PipeWire on GNU/Linux. On Windows or macOS, set it to the ffmpeg
+arguments for your system's loopback device.
 
 ### Your own steps
 
@@ -155,6 +248,7 @@ Say a command on its own, with a short pause before and after it:
 | new line / new paragraph | starts a new line / a new paragraph (these also work in the middle of a phrase: "stroke volume new line cardiac output") |
 | delete that / scratch that / undo | deletes the last phrase typed; say it again to go further back |
 | stop dictating | stops, like pressing `C-c v` |
+| voice mark / type here | the next phrases go at the cursor, wherever it is now |
 | comma, period, full stop, question mark, exclamation mark | types that mark; also works as the last words of a phrase ("chest pain period") |
 | colon, semicolon | types that mark, when said on its own |
 
@@ -179,6 +273,35 @@ the last words of one:
              '("new heading" (lambda () (insert "\n* "))))
 ```
 
+### Commands that take what you say next
+
+With `rest` as the third element, the words start a phrase and the
+rest of the phrase goes to the function: "add a task, call the
+pharmacy" files a task without leaving what you are writing. The
+function runs in the buffer you are in; the dictated text stays where
+it was, and the echo area says what was done. Said on its own
+("add a task"), the command is typed as text.
+
+Since you may not be looking, these commands and "voice mark" play a
+short high tone when done and a low one when the command failed
+(`dictate-command-feedback`: a sound file, a function, or nil for
+quiet). With speakers rather than a headset the tone is short enough
+not to be taken for speech.
+
+```elisp
+(defun my/dictate-task (text)
+  (let ((org-capture-templates
+         '(("t" "Task" entry (file+headline "~/notes/inbox.org" "Tasks")
+            "* TODO %i" :immediate-finish t))))
+    (org-capture-string text "t")))
+
+(add-to-list 'dictate-commands '("add a task" my/dictate-task rest))
+(add-to-list 'dictate-commands
+             '("look up" (lambda (s) (browse-url (concat "https://duckduckgo.com/?q="
+                                                         (url-hexify-string s))))
+               rest))
+```
+
 ## Settings
 
 | Variable | Default | What it does |
@@ -192,12 +315,16 @@ the last words of one:
 | `dictate-vocabulary` | nil | words the recognizer should favour |
 | `dictate-corrections` | nil | (HEARD . MEANT) pairs fixed in every phrase, besides those learnt by `dictate-correct` |
 | `dictate-corrections-file` | `.emacs.d/dictate/corrections.eld` | where `dictate-correct` keeps what it learns |
+| `dictate-vocabulary-from-corrections` | t | the recognizer also favours what corrections write |
+| `dictate-dictionary` | `ispell` | where `dictate-correct` adds corrected words: ispell's personal dictionary, a word list file, or nil |
+| `dictate-command-feedback` | `tone` | sound when a command you may not see is done: `tone`, a sound file, a function, or nil |
 | `dictate-text-functions` | nil | functions that change each phrase before it is typed |
 | `dictate-recent-phrases` | 20 | phrases whose audio is kept for replay and retranscribe; 0 keeps none |
 | `dictate-play-program` | `"ffplay"` | plays a phrase (`dictate-play-args` are its arguments) |
 | `dictate-languages` | `("en")` | languages `dictate-switch-language` goes through |
 | `dictate-device` | nil | `"cpu"`, `"vulkan"`, `"cuda"`, `"metal"`; nil picks the graphics card when it can |
 | `dictate-extra-args` | nil | more arguments for `nemo-speech transcribe` |
+| `dictate-file-format` | `"text"` | what `dictate-transcribe-file` writes: `"text"`, `"srt"` or `"vtt"` |
 | `dictate-microphone` | nil | microphone name; nil uses the default |
 | `dictate-live` | t | phrase by phrase; nil types everything after you stop |
 | `dictate-live-pause` | 0.7 | seconds of quiet that end a phrase |
@@ -209,6 +336,10 @@ the last words of one:
 | `dictate-audio-filter` | `"highpass=f=100"` | ffmpeg filter on the mic; the default cuts low rumble (fans, hum) |
 | `dictate-smart-spacing` | t | fit spaces and capitals to the text around |
 | `dictate-max-seconds` | 600 | longest recording |
+| `dictate-meeting-input-args` | speakers + default mic | what `dictate-meeting` records (ffmpeg arguments) |
+| `dictate-meeting-max-seconds` | 14400 | longest meeting |
+| `dictate-meeting-speakers` | t | after a meeting, transcribe it again with who spoke |
+| `dictate-file-speakers` | nil | label who spoke in `dictate-transcribe-file` |
 | `dictate-keep-audio` | nil | keep the last recording as `last.wav` in `dictate-directory` (`.emacs.d/dictate/`) |
 | `dictate-commands` | see above | spoken commands |
 | `dictate-after-insert-hook` | nil | functions run with the start and end of the text |
