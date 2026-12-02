@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- IBus component for dictate's input method.  `make ibus' installs it
+     in /usr/share/ibus/component/ with @EXEC@ filled in. -->
+<component>
+    <name>io.github.n0w1ht.Dictate.Engine</name>
+    <description>Dictate: voice typing from Emacs</description>
+    <exec>@EXEC@ --ibus</exec>
+    <version>1.0</version>
+    <author>n0w1ht</author>
+    <license>GPL</license>
+    <homepage>https://github.com/n0w1ht/dictate</homepage>
+    <textdomain>dictate</textdomain>
+    <engines>
+        <engine>
+            <name>dictate</name>
+            <longname>Dictate</longname>
+            <description>Types what you dictate in Emacs, in any program</description>
+            <language>en</language>
+            <license>GPL</license>
+            <author>n0w1ht</author>
+            <icon>audio-input-microphone</icon>
+            <layout>@LAYOUT@</layout>
+            <rank>0</rank>
+        </engine>
+    </engines>
+</component>

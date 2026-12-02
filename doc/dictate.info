@@ -30,6 +30,7 @@ In it, ‘i’ looks a key, command, setting or topic up in the index, and
 * Installing::                  ffmpeg, NeMo-Speech, the model, your init file.
 * Dictating::                   Starting, stopping, where the text goes.
 * Typing and dictating at once::  Moving where dictation types.
+* Other programs::              Dictating in a browser, mail, any program.
 * Voice commands::              New line, delete that, punctuation, your own.
 * Fixing what it gets wrong::   Corrections, replay, vocabulary, dictionary.
 * Several languages::           Switching language between phrases.
@@ -212,7 +213,7 @@ to ‘spoken’.  The model then writes lower case without punctuation, and
 only the marks you say are typed (*note Voice commands::).
 
 
-File: dictate.info,  Node: Typing and dictating at once,  Next: Voice commands,  Prev: Dictating,  Up: Top
+File: dictate.info,  Node: Typing and dictating at once,  Next: Other programs,  Prev: Dictating,  Up: Top
 
 4 Typing and dictating at once
 ******************************
@@ -236,9 +237,59 @@ buffers say where: ‘● Listening → notes.org’.
 meeting started, since the transcript with speakers replaces it.
 
 
-File: dictate.info,  Node: Voice commands,  Next: Fixing what it gets wrong,  Prev: Typing and dictating at once,  Up: Top
+File: dictate.info,  Node: Other programs,  Next: Voice commands,  Prev: Typing and dictating at once,  Up: Top
 
-5 Voice commands
+5 Dictating in other programs
+*****************************
+
+On GNU/Linux with IBus (GNOME uses it), you can dictate into any
+program: a browser, a mail or chat program, a form.  Emacs still records
+and transcribes, so your corrections, vocabulary and voice commands work
+as they do in Emacs; a small input method types the text in the window
+you are in.  Emacs needs to be running, as a server (‘M-x server-start’)
+or a daemon.
+
+  1. Install the input method, once.  In dictate's folder run ‘make
+     ibus’; it asks for your password to copy one file into
+     ‘/usr/share/ibus/component/’, the only place IBus looks.  Then log
+     out and in.  It needs Python's IBus module (‘python3-ibus-1.0’ on
+     Debian).  If your keyboard layout is not US, say which: ‘make ibus
+     LAYOUT=de’.
+
+  2. Make it your input source: in GNOME, Settings > Keyboard > Input
+     Sources > Add > English > Dictate, and remove your old layout.  The
+     keys you type pass through it unchanged.  If you keep both,
+     dictation reaches other programs only while Dictate is selected.
+
+  3. Bind a key to it: Settings > Keyboard > Keyboard Shortcuts > Custom
+     Shortcuts, with the command ‘emacsclient -e "(dictate-desktop)"’.
+
+   Press the key in any program, hear a short tone, and speak; each
+phrase is typed where the cursor is.  Press it again to stop.  Emacs's
+mode line shows ‘● Listening → desktop’.
+
+   What works as in Emacs: spacing, capitals and joining phrases into a
+sentence, punctuation and "new line" (typed as Enter), and "delete that"
+(typed as backspaces).  What doesn't:
+
+   • Once you press a key or go to another window, what you dictated
+     before can no longer be taken back: "delete that" says there is
+     nothing to delete, and the next phrase starts afresh.  Clicking
+     elsewhere with the mouse is not noticed, so say "delete that" only
+     where you left the cursor.
+   • "New line" presses Enter, which sends the message in most chat
+     programs.
+   • Replay, retranscribe and ‘dictate-correct’ need the text in Emacs.
+   • When no window takes the text (the desktop itself, or Dictate is
+     not the input source), it goes to the clipboard instead.
+
+   Nothing goes off your computer: Emacs hands the text to the input
+method over D-Bus, and the input method keeps nothing.
+
+
+File: dictate.info,  Node: Voice commands,  Next: Fixing what it gets wrong,  Prev: Other programs,  Up: Top
+
+6 Voice commands
 ****************
 
 * Menu:
@@ -251,7 +302,7 @@ File: dictate.info,  Node: Voice commands,  Next: Fixing what it gets wrong,  Pr
 
 File: dictate.info,  Node: Built-in commands,  Next: Punctuation,  Up: Voice commands
 
-5.1 Built-in commands
+6.1 Built-in commands
 =====================
 
 Say a command on its own, with a short pause before and after it.
@@ -282,7 +333,7 @@ dictate-stop-dictating’ what "stop dictating" does.
 
 File: dictate.info,  Node: Punctuation,  Next: Adding your own,  Prev: Built-in commands,  Up: Voice commands
 
-5.2 Punctuation
+6.2 Punctuation
 ===============
 
 Comma, period, full stop, question mark and exclamation mark also work
@@ -298,7 +349,7 @@ water" is typed as it is.  The flip side: a phrase that really ends in
 
 File: dictate.info,  Node: Adding your own,  Next: Commands that take what you say next,  Prev: Punctuation,  Up: Voice commands
 
-5.3 Adding your own
+6.3 Adding your own
 ===================
 
 Commands are in ‘dictate-commands’.  Each entry is the words, then a
@@ -328,7 +379,7 @@ there; the next phrase goes where it leaves point.
 
 File: dictate.info,  Node: Commands that take what you say next,  Prev: Adding your own,  Up: Voice commands
 
-5.4 Commands that take what you say next
+6.4 Commands that take what you say next
 ========================================
 
 With ‘rest’ as the third element, the words start a phrase and the rest
@@ -364,7 +415,7 @@ speakers rather than a headset.
 
 File: dictate.info,  Node: Fixing what it gets wrong,  Next: Several languages,  Prev: Voice commands,  Up: Top
 
-6 Fixing what it gets wrong
+7 Fixing what it gets wrong
 ***************************
 
 * Menu:
@@ -377,7 +428,7 @@ File: dictate.info,  Node: Fixing what it gets wrong,  Next: Several languages, 
 
 File: dictate.info,  Node: Corrections,  Next: Replaying and retranscribing,  Up: Fixing what it gets wrong
 
-6.1 Corrections
+7.1 Corrections
 ===============
 
 ‘M-x dictate-correct’
@@ -403,7 +454,7 @@ mark.
 
 File: dictate.info,  Node: Replaying and retranscribing,  Next: Vocabulary,  Prev: Corrections,  Up: Fixing what it gets wrong
 
-6.2 Replaying and retranscribing
+7.2 Replaying and retranscribing
 ================================
 
 ‘M-x dictate-replay’
@@ -423,7 +474,7 @@ that in mind; set ‘dictate-recent-phrases’ to 0 to keep none.
 
 File: dictate.info,  Node: Vocabulary,  Next: Spell checking,  Prev: Replaying and retranscribing,  Up: Fixing what it gets wrong
 
-6.3 Vocabulary
+7.3 Vocabulary
 ==============
 
 Corrections fix the text after the fact.  To help the recognizer hear a
@@ -439,7 +490,7 @@ heard right more often.
 
 File: dictate.info,  Node: Spell checking,  Prev: Vocabulary,  Up: Fixing what it gets wrong
 
-6.4 Spell checking
+7.4 Spell checking
 ==================
 
 ‘dictate-correct’ also adds the words of a correction to your spell
@@ -460,7 +511,7 @@ a file name
 
 File: dictate.info,  Node: Several languages,  Next: Transcribing a file,  Prev: Fixing what it gets wrong,  Up: Top
 
-7 Several languages
+8 Several languages
 *******************
 
 Each phrase is transcribed on its own, so you can switch language in the
@@ -482,7 +533,7 @@ middle of a dictation and the next phrase is heard in the new one.
 
 File: dictate.info,  Node: Transcribing a file,  Next: Transcribing a meeting,  Prev: Several languages,  Up: Top
 
-8 Transcribing a file
+9 Transcribing a file
 *********************
 
 ‘M-x dictate-transcribe-file’ transcribes the speech in a video or audio
@@ -504,8 +555,8 @@ Transcribing a meeting::, for what that needs).
 
 File: dictate.info,  Node: Transcribing a meeting,  Next: Your own steps,  Prev: Transcribing a file,  Up: Top
 
-9 Transcribing a meeting
-************************
+10 Transcribing a meeting
+*************************
 
 Open a note, put the cursor where the transcript should go, and run ‘M-x
 dictate-meeting’ when a call (Teams, Zoom, a phone app) starts.  It
@@ -546,7 +597,7 @@ arguments for your system's loopback device.
 
 File: dictate.info,  Node: Your own steps,  Next: Settings,  Prev: Transcribing a meeting,  Up: Top
 
-10 Your own steps
+11 Your own steps
 *****************
 
 ‘dictate-text-functions’ run on each phrase after the corrections and
@@ -563,7 +614,7 @@ start and end of its text, in the buffer it went into.
 
 File: dictate.info,  Node: Settings,  Next: Troubleshooting,  Prev: Your own steps,  Up: Top
 
-11 Settings
+12 Settings
 ***********
 
 Change them with ‘M-x customize-group <RET> dictate <RET>’, or in your
@@ -581,7 +632,7 @@ init file.
 
 File: dictate.info,  Node: Programs and model,  Next: Recording,  Up: Settings
 
-11.1 Programs and model
+12.1 Programs and model
 =======================
 
 ‘dictate-program’
@@ -605,7 +656,7 @@ File: dictate.info,  Node: Programs and model,  Next: Recording,  Up: Settings
 
 File: dictate.info,  Node: Recording,  Next: Pauses and phrases,  Prev: Programs and model,  Up: Settings
 
-11.2 Recording
+12.2 Recording
 ==============
 
 ‘dictate-ffmpeg-program’
@@ -639,7 +690,7 @@ File: dictate.info,  Node: Recording,  Next: Pauses and phrases,  Prev: Programs
 
 File: dictate.info,  Node: Pauses and phrases,  Next: Text,  Prev: Recording,  Up: Settings
 
-11.3 Pauses and phrases
+12.3 Pauses and phrases
 =======================
 
 ‘dictate-live’
@@ -667,7 +718,7 @@ File: dictate.info,  Node: Pauses and phrases,  Next: Text,  Prev: Recording,  U
 
 File: dictate.info,  Node: Text,  Next: Commands and corrections,  Prev: Pauses and phrases,  Up: Settings
 
-11.4 Text
+12.4 Text
 =========
 
 ‘dictate-punctuation’
@@ -683,7 +734,7 @@ File: dictate.info,  Node: Text,  Next: Commands and corrections,  Prev: Pauses 
 
 File: dictate.info,  Node: Commands and corrections,  Next: Files and meetings,  Prev: Text,  Up: Settings
 
-11.5 Commands and corrections
+12.5 Commands and corrections
 =============================
 
 ‘dictate-commands’
@@ -706,7 +757,7 @@ File: dictate.info,  Node: Commands and corrections,  Next: Files and meetings, 
 
 File: dictate.info,  Node: Files and meetings,  Prev: Commands and corrections,  Up: Settings
 
-11.6 Files and meetings
+12.6 Files and meetings
 =======================
 
 ‘dictate-file-format’
@@ -724,7 +775,7 @@ File: dictate.info,  Node: Files and meetings,  Prev: Commands and corrections, 
 
 File: dictate.info,  Node: Troubleshooting,  Next: Key Index,  Prev: Settings,  Up: Top
 
-12 Troubleshooting
+13 Troubleshooting
 ******************
 
 Transcripts are poor
@@ -799,6 +850,7 @@ Concept Index
 * calls, transcribing:                   Transcribing a meeting.
                                                                (line  6)
 * corrections:                           Corrections.          (line  6)
+* desktop, dictating anywhere:           Other programs.       (line  6)
 * diarization:                           Transcribing a meeting.
                                                                (line 18)
 * dictate-after-insert-hook:             Your own steps.       (line 14)
@@ -822,6 +874,7 @@ Concept Index
 * dictate-corrections-file <1>:          Commands and corrections.
                                                                (line 13)
 * dictate-delete-last:                   Built-in commands.    (line 28)
+* dictate-desktop:                       Other programs.       (line  6)
 * dictate-device:                        Programs and model.   (line 14)
 * dictate-dictionary:                    Spell checking.       (line  6)
 * dictate-dictionary <1>:                Commands and corrections.
@@ -907,6 +960,7 @@ Concept Index
 * enchant:                               Spell checking.       (line  6)
 * full stops, between phrases:           Sentences and pauses. (line  6)
 * how it works:                          Overview.             (line  6)
+* IBus:                                  Other programs.       (line  6)
 * languages:                             Several languages.    (line  6)
 * marker, where text goes:               Where the text goes.  (line  6)
 * meetings:                              Transcribing a meeting.
@@ -922,6 +976,7 @@ Concept Index
 * org-capture, by voice:                 Commands that take what you say next.
                                                                (line  6)
 * Orukeet:                               Overview.             (line 13)
+* other programs:                        Other programs.       (line  6)
 * pauses, tuning:                        Troubleshooting.      (line 30)
 * poor transcripts:                      Troubleshooting.      (line  7)
 * privacy of recordings:                 Replaying and retranscribing.
@@ -949,38 +1004,39 @@ Concept Index
 
 Tag Table:
 Node: Top326
-Node: Overview1733
-Node: Installing2612
-Node: Dictating4883
-Node: Starting and stopping5124
-Node: Where the text goes6070
-Node: Sentences and pauses7103
-Node: Punctuating yourself8466
-Node: Typing and dictating at once8824
-Node: Voice commands9919
-Node: Built-in commands10189
-Node: Punctuation11249
-Node: Adding your own11867
-Node: Commands that take what you say next12951
-Node: Fixing what it gets wrong14659
-Node: Corrections14924
-Node: Replaying and retranscribing16006
-Node: Vocabulary16802
-Node: Spell checking17359
-Node: Several languages18110
-Node: Transcribing a file18999
-Node: Transcribing a meeting20067
-Node: Your own steps22099
-Node: Settings22713
-Node: Programs and model23052
-Node: Recording23967
-Node: Pauses and phrases25224
-Node: Text26290
-Node: Commands and corrections26811
-Node: Files and meetings27623
-Node: Troubleshooting28236
-Node: Key Index30372
-Node: Concept Index30792
+Node: Overview1808
+Node: Installing2687
+Node: Dictating4958
+Node: Starting and stopping5199
+Node: Where the text goes6145
+Node: Sentences and pauses7178
+Node: Punctuating yourself8541
+Node: Typing and dictating at once8899
+Node: Other programs9994
+Node: Voice commands12457
+Node: Built-in commands12713
+Node: Punctuation13773
+Node: Adding your own14391
+Node: Commands that take what you say next15475
+Node: Fixing what it gets wrong17183
+Node: Corrections17448
+Node: Replaying and retranscribing18530
+Node: Vocabulary19326
+Node: Spell checking19883
+Node: Several languages20634
+Node: Transcribing a file21523
+Node: Transcribing a meeting22591
+Node: Your own steps24625
+Node: Settings25239
+Node: Programs and model25578
+Node: Recording26493
+Node: Pauses and phrases27750
+Node: Text28816
+Node: Commands and corrections29337
+Node: Files and meetings30149
+Node: Troubleshooting30762
+Node: Key Index32898
+Node: Concept Index33318
 
 End Tag Table
 

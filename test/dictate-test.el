@@ -1334,5 +1334,80 @@ Each call appends its arguments and the WAV length to DIR/calls."
           (should (equal (buffer-substring (plist-get phrase :start) (plist-get phrase :end))
                          " blood to the lungs.")))))))
 
+;;;; Typing in other programs
+
+(defvar dictate-test--engine nil
+  "The fake IBus engine: a plist with :serial, :before, :focused and :typed.
+:typed lists each (BACKSPACES TEXT) it was sent, newest first.")
+
+(defun dictate-test--engine-call (method &rest args)
+  "Answer METHOD with ARGS as dictate's IBus engine would."
+  (pcase method
+    ("Context" (list (plist-get dictate-test--engine :serial)
+                     (plist-get dictate-test--engine :before)))
+    ("Type" (when (plist-get dictate-test--engine :focused)
+              (push (list (nth 1 args) (nth 2 args))
+                    (plist-get dictate-test--engine :typed))
+              t))))
+
+(defmacro dictate-test--with-desktop (&rest body)
+  "Run BODY with `session' typing into a fake program in front."
+  (declare (indent 0))
+  `(let ((dictate-test--engine (list :serial 1 :before "" :focused t :typed nil))
+         (dictate-recent-phrases 0)
+         (kill-ring nil))
+     (cl-letf (((symbol-function 'dictate--desktop-call) #'dictate-test--engine-call))
+       (with-current-buffer (get-buffer-create dictate--desktop-buffer)
+         (erase-buffer)
+         (let ((session (dictate-test--session (point) :live t :desktop "")))
+           (unwind-protect (progn ,@body)
+             (kill-buffer dictate--desktop-buffer)))))))
+
+(defun dictate-test--typed ()
+  "Return what the fake engine was sent, oldest first."
+  (reverse (plist-get dictate-test--engine :typed)))
+
+(ert-deftest dictate-test-desktop-type ()
+  (dictate-test--with-desktop
+    (dictate--type-phrase "The patient is stable." session '(:gap 2))
+    ;; A short pause: the full stop is taken back with a backspace.
+    (dictate--type-phrase "And walking." session '(:gap 0.5))
+    (should (equal (dictate-test--typed)
+                   '((0 "The patient is stable.") (1 " and walking."))))
+    ;; "new line" is typed as a new line, and "delete that" with backspaces.
+    (dictate--type-phrase "New line." session '(:gap 2))
+    (dictate--type-phrase "Seen today." session '(:gap 2))
+    (dictate--type-phrase "Delete that." session '(:gap 2))
+    (should (equal (nthcdr 2 (dictate-test--typed))
+                   '((0 "\n") (0 "Seen today.") (11 ""))))))
+
+(ert-deftest dictate-test-desktop-typed-meanwhile ()
+  (dictate-test--with-desktop
+    (dictate--type-phrase "The patient is stable." session '(:gap 2))
+    ;; You typed or went to another window: nothing typed before is taken
+    ;; back, and the phrase is fitted to the text before the cursor.
+    (setq dictate-test--engine (plist-put dictate-test--engine :serial 2))
+    (setq dictate-test--engine (plist-put dictate-test--engine :before "Dear Dr Lewis,\nThanks for"))
+    (dictate--type-phrase "Seeing her." session '(:gap 0.5))
+    (dictate--type-phrase "Delete that." session '(:gap 2))
+    (dictate--type-phrase "Delete that." session '(:gap 2))
+    (should (equal (dictate-test--typed)
+                   '((0 "The patient is stable.") (0 " seeing her.") (12 ""))))))
+
+(ert-deftest dictate-test-desktop-no-program ()
+  (dictate-test--with-desktop
+    (setq dictate-test--engine (plist-put dictate-test--engine :focused nil))
+    (dictate--type-phrase "Call the pharmacy." session '(:gap 2))
+    (should (equal (current-kill 0 t) "Call the pharmacy."))
+    ;; Once a window has the focus again, typing starts afresh there.
+    (setq dictate-test--engine (plist-put dictate-test--engine :focused t))
+    (dictate--type-phrase "Then the lab." session '(:gap 0.5))
+    (should (equal (dictate-test--typed) '((0 "Then the lab."))))))
+
+(ert-deftest dictate-test-desktop-mode-line ()
+  (dictate-test--with-desktop
+    (let ((dictate--recording session))
+      (should (string-match-p "→ desktop" (dictate--mode-line-string))))))
+
 (provide 'dictate-test)
 ;;; dictate-test.el ends here

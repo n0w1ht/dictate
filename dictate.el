@@ -34,6 +34,11 @@
 ;;   M-x dictate-meeting          type a call (speakers and microphone)
 ;;                                as it goes on; again to stop
 ;;
+;; In other programs (GNU/Linux with IBus):
+;;
+;;   M-x dictate-desktop          type in the program in front; bind it
+;;                                to a desktop key with emacsclient
+;;
 ;; Unpack a NeMo-Speech release (github.com/NVIDIA/NeMo-Speech.cpp)
 ;; into ~/.nemo-speech/ and put orukeet-v0.1.0-f16.gguf (from
 ;; huggingface.co/oruk/orukeet) in ~/.nemo-speech/models/, or set
@@ -421,7 +426,10 @@ With more than one, the mode line shows the language while you dictate."
   ;; Typing
   period            ; end of the last phrase, when the model ended it with "."
   copied            ; non-nil once text went to the kill ring
-  history)          ; (START . END) markers of what was typed, newest first
+  history           ; (START . END) markers of what was typed, newest first
+  ;; Typing in other programs, for `dictate-desktop'
+  desktop           ; what the program in front got from dictate, or nil
+  desktop-serial)   ; the engine's count of keys and focus changes then
 
 (defvar dictate--recording nil
   "The session that is recording, or nil.")
@@ -468,8 +476,9 @@ Each is a plist: :wav, the audio file or nil; :language; :start and
        ;; In other buffers, say where the text goes.
        (let* ((marker (dictate--session-marker session))
               (buffer (and marker (marker-buffer marker))))
-         (when (and buffer (not (eq buffer (current-buffer))))
-           (format " → %s" (buffer-name buffer))))
+         (cond ((dictate--desktop-p session) " → desktop")
+               ((and buffer (not (eq buffer (current-buffer))))
+                (format " → %s" (buffer-name buffer)))))
        (when (cdr dictate-languages)
          (format " [%s]" (or dictate-language "auto")))
        (when (and dictate-live-show-level (dictate--session-live session))
@@ -1252,11 +1261,13 @@ buffer cannot be changed, the text goes to the kill ring."
   "Type TEXT, the transcript of the queued ITEM, for SESSION.
 Then remember the phrase, with its audio, for `dictate-replay'."
   (dictate--check-meeting-text session)
+  (dictate--desktop-check session)
   (let* ((marker (dictate--session-marker session))
          (start (and text (not (string-empty-p text))
                      (not (dictate--read-only-p session))
                      (copy-marker marker))))
     (dictate--insert text session (plist-get item :gap))
+    (dictate--desktop-sync session)
     (when (dictate--session-start session)
       (setf (dictate--session-typed session) (dictate--meeting-text session)))
     (dictate--remember (plist-get item :wav) (plist-get item :language)
@@ -1608,7 +1619,10 @@ Say \"delete that\" while dictating, or run it as a command; each call
 goes one phrase further back."
   (interactive)
   (let* ((session (or dictate--command-session dictate--last-session))
-         (last (and session (pop (dictate--session-history session)))))
+         (last (and session
+                    (progn (unless dictate--command-session
+                             (dictate--desktop-check session))
+                           (pop (dictate--session-history session))))))
     (if (not (and last (marker-buffer (car last))))
         (message "Dictate: nothing to delete")
       (with-current-buffer (marker-buffer (car last))
@@ -1616,6 +1630,8 @@ goes one phrase further back."
             (message "Dictate: the buffer is read-only")
           (delete-region (car last) (cdr last))
           (setf (dictate--session-period session) nil)
+          (unless dictate--command-session
+            (dictate--desktop-sync session))
           (message "Dictate: deleted")))
       (set-marker (car last) nil)
       (set-marker (cdr last) nil))))
@@ -2024,7 +2040,119 @@ format and where to write the transcript."
                       (dictate--run "dictate-transcribe-file"
                                     (cons program arguments) done))))))
 
+;;;; Typing in other programs
+
+;; `dictate-desktop' types into the program in front through an IBus
+;; input method, ibus/dictate-ibus.py.  Dictate types into a hidden
+;; buffer as usual, so spacing, joining and spoken commands work as in
+;; Emacs, and then sends the engine what changed: backspaces for what
+;; it took back, and the new text.
+
+(defconst dictate--desktop-service "io.github.n0w1ht.Dictate"
+  "D-Bus name and interface of dictate's IBus engine.")
+
+(defconst dictate--desktop-path "/io/github/n0w1ht/Dictate"
+  "D-Bus object path of dictate's IBus engine.")
+
+(defconst dictate--desktop-buffer " *dictate-desktop*"
+  "Buffer holding what `dictate-desktop' typed in the program in front.")
+
+(defconst dictate--desktop-context 200
+  "Characters before the cursor in the program in front to fit text to.")
+
+(declare-function dbus-call-method "dbus")
+
+(defun dictate--desktop-call (method &rest args)
+  "Call METHOD of dictate's IBus engine with ARGS, and return its answer."
+  (require 'dbus)
+  (apply #'dbus-call-method :session dictate--desktop-service
+         dictate--desktop-path dictate--desktop-service method args))
+
+(defun dictate--desktop-p (session)
+  "Return non-nil when SESSION types into the program in front."
+  (and (dictate--session-desktop session)
+       (eq (marker-buffer (dictate--session-marker session))
+           (get-buffer dictate--desktop-buffer))))
+
+(defun dictate--desktop-reset (session before)
+  "Start SESSION's text afresh, after BEFORE, the text before the cursor."
+  (let ((marker (dictate--session-marker session))
+        (line (car (last (split-string before "\n")))))
+    (with-current-buffer (marker-buffer marker)
+      (erase-buffer)
+      (insert (substring line (max 0 (- (length line) dictate--desktop-context))))
+      (set-marker marker (point-max))
+      (dolist (r (dictate--session-history session))
+        (set-marker (car r) nil)
+        (set-marker (cdr r) nil))
+      (setf (dictate--session-history session) nil
+            (dictate--session-period session) nil
+            (dictate--session-desktop session) (buffer-string)))))
+
+(defun dictate--desktop-check (session)
+  "Start SESSION's text afresh if you typed or went to another window.
+The engine counts the keys you press and the windows you go to; when
+the count changed since dictate last typed, what dictate typed before
+can no longer be taken back, and the next phrase is fitted to the text
+before the cursor, when the program tells it."
+  (when (dictate--desktop-p session)
+    (let* ((context (ignore-errors (dictate--desktop-call "Context")))
+           (serial (car context)))
+      (unless (and serial (eql serial (dictate--session-desktop-serial session)))
+        (dictate--desktop-reset session (or (cadr context) ""))
+        (setf (dictate--session-desktop-serial session) serial)))))
+
+(defun dictate--desktop-sync (session)
+  "Make the program in front show what SESSION's text is now.
+What dictate typed and then changed, such as a full stop taken back,
+is deleted with backspaces, and the new text is typed.  When no
+program takes it, the text goes to the clipboard instead."
+  (when (dictate--desktop-p session)
+    (let* ((old (dictate--session-desktop session))
+           (new (with-current-buffer (marker-buffer (dictate--session-marker session))
+                  (buffer-substring-no-properties (point-min) (point-max))))
+           (same (let ((n (compare-strings old nil nil new nil nil)))
+                   (if (eq n t) (length old) (1- (abs n)))))
+           (erase (- (length old) same))
+           (text (substring new same)))
+      (unless (and (= erase 0) (string-empty-p text))
+        (setf (dictate--session-desktop session) new)
+        (unless (ignore-errors (dictate--desktop-call "Type" :uint32 erase text))
+          ;; Start afresh with the next phrase; this text was not typed.
+          (setf (dictate--session-desktop-serial session) nil)
+          (unless (string-empty-p (string-trim text))
+            (kill-new (string-trim text))
+            (message "Dictate: no program took the text, it is in the clipboard: %s"
+                     (string-trim text))))))))
+
 ;;;; Commands
+
+;;;###autoload
+(defun dictate-desktop ()
+  "Dictate into the program in front, or stop.
+Each phrase is typed where the cursor is in any program: a browser, a
+mail or chat program, a form.  Bind a key in your desktop to run
+  emacsclient -e \"(dictate-desktop)\"
+and press it in that program; press it again to stop.  The text is
+typed by dictate's IBus input method, which must be your input source;
+see the manual, (info \"(dictate) Other programs\")."
+  (interactive)
+  (if dictate--recording
+      (dictate-toggle)
+    (condition-case err
+        (dictate--desktop-call "Context")
+      (error
+       (dictate--feedback 'failed)
+       (user-error "Dictate: the Dictate input source is not running (%s)"
+                   (error-message-string err))))
+    (dictate--feedback 'done)
+    (with-current-buffer (get-buffer-create dictate--desktop-buffer)
+      (erase-buffer)
+      (dictate--start))
+    (setf (dictate--session-desktop dictate--recording) "")
+    (dictate--update-mode-line)
+    (message "Dictate: speak now, the text goes to the program in front; %s stops"
+             (substitute-command-keys "\\[dictate-desktop]"))))
 
 ;;;###autoload
 (defun dictate-toggle ()

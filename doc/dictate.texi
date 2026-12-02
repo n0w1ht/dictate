@@ -47,6 +47,7 @@ topic up in the index, and @kbd{s} searches the text.
 * Installing::                  ffmpeg, NeMo-Speech, the model, your init file.
 * Dictating::                   Starting, stopping, where the text goes.
 * Typing and dictating at once::  Moving where dictation types.
+* Other programs::              Dictating in a browser, mail, any program.
 * Voice commands::              New line, delete that, punctuation, your own.
 * Fixing what it gets wrong::   Corrections, replay, vocabulary, dictionary.
 * Several languages::           Switching language between phrases.
@@ -279,6 +280,69 @@ buffers say where: @samp{● Listening → notes.org}.
 
 It does not work in a meeting, whose transcript stays where the
 meeting started, since the transcript with speakers replaces it.
+
+@node Other programs
+@chapter Dictating in other programs
+
+@cindex other programs
+@cindex desktop, dictating anywhere
+@cindex IBus
+@findex dictate-desktop
+On GNU/Linux with IBus (GNOME uses it), you can dictate into any
+program: a browser, a mail or chat program, a form.  Emacs still
+records and transcribes, so your corrections, vocabulary and voice
+commands work as they do in Emacs; a small input method types the text
+in the window you are in.  Emacs needs to be running, as a server
+(@code{M-x server-start}) or a daemon.
+
+@enumerate
+@item
+Install the input method, once.  In dictate's folder run @code{make
+ibus}; it asks for your password to copy one file into
+@file{/usr/share/ibus/component/}, the only place IBus looks.  Then log
+out and in.  It needs Python's IBus module (@code{python3-ibus-1.0} on
+Debian).  If your keyboard layout is not US, say which:
+@code{make ibus LAYOUT=de}.
+
+@item
+Make it your input source: in GNOME, Settings > Keyboard > Input
+Sources > Add > English > Dictate, and remove your old layout.  The
+keys you type pass through it unchanged.  If you keep both, dictation
+reaches other programs only while Dictate is selected.
+
+@item
+Bind a key to it: Settings > Keyboard > Keyboard Shortcuts > Custom
+Shortcuts, with the command @code{emacsclient -e "(dictate-desktop)"}.
+@end enumerate
+
+Press the key in any program, hear a short tone, and speak; each
+phrase is typed where the cursor is.  Press it again to stop.  Emacs's
+mode line shows @samp{● Listening → desktop}.
+
+What works as in Emacs: spacing, capitals and joining phrases into a
+sentence, punctuation and ``new line'' (typed as Enter), and ``delete
+that'' (typed as backspaces).  What doesn't:
+
+@itemize
+@item
+Once you press a key or go to another window, what you dictated
+before can no longer be taken back: ``delete that'' says there is
+nothing to delete, and the next phrase starts afresh.  Clicking
+elsewhere with the mouse is not noticed, so say ``delete that'' only
+where you left the cursor.
+@item
+``New line'' presses Enter, which sends the message in most chat
+programs.
+@item
+Replay, retranscribe and @code{dictate-correct} need the text in
+Emacs.
+@item
+When no window takes the text (the desktop itself, or Dictate is not
+the input source), it goes to the clipboard instead.
+@end itemize
+
+Nothing goes off your computer: Emacs hands the text to the input
+method over D-Bus, and the input method keeps nothing.
 
 @node Voice commands
 @chapter Voice commands

@@ -228,6 +228,32 @@ and deleted once the speakers are labelled.
 PipeWire on GNU/Linux. On Windows or macOS, set it to the ffmpeg
 arguments for your system's loopback device.
 
+### Dictating in other programs
+
+On GNU/Linux with IBus (GNOME uses it), `M-x dictate-desktop` types
+into whatever program is in front: a browser, mail, a chat, a form.
+Emacs still records and transcribes, so corrections, vocabulary and
+voice commands work as usual; a small input method types the text.
+Emacs must be running as a server or daemon.
+
+1. Run `make ibus` in dictate's folder, once. It asks for your
+   password to copy one file into `/usr/share/ibus/component/`, the
+   only place IBus looks. Log out and in. (Not a US keyboard? `make
+   ibus LAYOUT=de`.)
+2. Settings > Keyboard > Input Sources > Add > English > **Dictate**,
+   and remove your old layout. Keys pass through it unchanged.
+3. Settings > Keyboard > Keyboard Shortcuts > Custom Shortcuts: a key
+   that runs `emacsclient -e "(dictate-desktop)"`.
+
+Press the key in any program, hear a tone, speak; press it again to
+stop. Spacing, joining sentences, punctuation and "delete that" work
+as in Emacs. But once you press a key or switch windows, what you
+dictated before can't be taken back (a mouse click is not noticed, so
+say "delete that" only where you left the cursor); "new line" presses
+Enter, which sends a chat message; and replay and corrections need the
+text in Emacs. When no window takes the text, it goes to the
+clipboard.
+
 ### Your own steps
 
 `dictate-text-functions` run on each phrase after the corrections and

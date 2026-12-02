@@ -59,6 +59,13 @@ dictate--insert: dictate--process-text (corrections, then
   `dictate-mark-here`) must set `dictate--marker-moved`.
 - `rest` commands run in the selected window's buffer, not at the marker,
   and their errors are caught so dictation goes on.
+- `dictate-desktop` types in other programs: the session's marker is in
+  the hidden buffer ` *dictate-desktop*`, and after each phrase
+  `dictate--desktop-sync` sends the IBus engine (`ibus/dictate-ibus.py`,
+  D-Bus `io.github.n0w1ht.Dictate`) backspaces plus new text, by diffing
+  that buffer against what was sent. `dictate--desktop-check` starts the
+  buffer afresh when the engine's key/focus serial changed. Tests fake
+  the engine through `dictate--desktop-call`.
 - Corrections run before command parsing, so a correction can map a misheard
   command to the command's words (`("kama" . "comma")`).
 
