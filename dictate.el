@@ -51,8 +51,12 @@
 ;; Orukeet writes capitals and punctuation itself.  Each phrase comes
 ;; back as a sentence of its own, so a phrase that follows a short pause
 ;; is joined to the one before it; see `dictate-sentence-pause'.  You can
-;; still say "period", "comma", "new line", "new paragraph", "delete
-;; that" and "stop dictating"; see `dictate-commands'.  Set
+;; still say "period", "comma", "new line", "new paragraph", "open
+;; paren", "open quote", "em dash", "delete that" and "stop dictating";
+;; see `dictate-commands'.  Say "literal" before a command to type its
+;; words.  "um" and "uh" are left out; see `dictate-filler-words'.  In
+;; Org and Markdown, "new heading", "new subheading", "new item" and
+;; "new checkbox" start one with the rest of the phrase.  Set
 ;; `dictate-punctuation' to `spoken' to have only the punctuation you say.
 ;;
 ;; Set `dictate-live' to nil to have everything typed at once after you
@@ -282,6 +286,14 @@ starts with a capital, and the first word is written in lower case
 when you dictate into the middle of a sentence."
   :type 'boolean)
 
+(defcustom dictate-filler-words '("um" "uh" "erm" "hmm")
+  "Words that are left out of what you dictate.
+The commas around them go too: \"The pain is, uh, sharp\" is typed
+\"The pain is sharp\".  Only in lower case or with a capital at the
+start of a sentence: \"UM\" and \"ER\" stay, and so does a word after
+a number (\"5 mm\") or joined by a hyphen.  nil keeps everything said."
+  :type '(repeat string))
+
 (defcustom dictate-commands
   '(("new line" "\n" t)
     ("new paragraph" "\n\n" t)
@@ -297,7 +309,18 @@ when you dictate into the middle of a sentence."
     ("question mark" "?" end)
     ("exclamation mark" "!" end)
     ("colon" ":")
-    ("semicolon" ";"))
+    ("semicolon" ";")
+    ("open paren" " (" t)
+    ("close paren" ")" t)
+    ("open quote" " \"" t)
+    ("close quote" "\"" t)
+    ("em dash" "—" t)
+    ("ellipsis" "…" t)
+    ("dot dot dot" "…" t)
+    ("new heading" dictate-new-heading text)
+    ("new subheading" dictate-new-subheading text)
+    ("new item" dictate-new-item text)
+    ("new checkbox" dictate-new-checkbox text))
   "Spoken commands, as (WORDS ACTION WHERE).
 WORDS are what you say, in any case; they are also found run together
 \(\"newline\") or hyphenated.  ACTION is a string to type, or a function
@@ -314,15 +337,37 @@ the pharmacy\").  It runs in the selected window's buffer, not where
 dictation types, which stays where it was.  Said on its own, without
 more words, the command is typed as text.
 
-A punctuation mark typed by a command replaces one the model wrote
-just before it, so \"chest pain period\" gives one full stop, not two."
+`text' means the words may come anywhere in a phrase: what was said
+before them is typed first, and ACTION is called where dictation types,
+with the rest of the phrase (up to another such command) as its
+argument, maybe \"\".  It returns non-nil when it did something;
+otherwise the words are typed as text.  \"new item buy milk\" starts a
+list item in Org and Markdown, and is typed as said elsewhere.
+
+A string typed by a command goes right after the word before it.
+One that starts with a space, like \" (\", keeps a space before it,
+except at the start of a line: \"chest pain open paren see above close
+paren\" gives \"chest pain (see above)\".  A punctuation mark typed by
+a command replaces one the model wrote just before it, so \"chest pain
+period\" gives one full stop, not two.
+
+Say `dictate-literal-word' (\"literal\") before a command's words to
+type them instead: \"last menstrual literal period\"."
   :type '(repeat (list (string :tag "Words")
                        (choice (string :tag "Type")
                                (function :tag "Call"))
                        (choice (const :tag "Only on its own" nil)
                                (const :tag "Also inside a phrase" t)
                                (const :tag "Also at the end of a phrase" end)
-                               (const :tag "Followed by words for the function" rest)))))
+                               (const :tag "Followed by words for the function" rest)
+                               (const :tag "Anywhere, with the rest of the phrase, where text goes" text)))))
+
+(defcustom dictate-literal-word "literal"
+  "Word that makes the command said right after it be typed as words.
+\"a literal new line\" types \"a new line\", and \"last menstrual
+literal period\" types \"last menstrual period\".  Before words that
+are not a command, it is typed as it is.  nil: no such word."
+  :type '(choice (const :tag "None" nil) string))
 
 (defcustom dictate-after-insert-hook nil
   "Hook run after dictated text is inserted.
@@ -449,6 +494,7 @@ With more than one, the mode line shows the language while you dictate."
   period            ; end of the last phrase, when the model ended it with "."
   copied            ; non-nil once text went to the kill ring
   history           ; (START . END) markers of what was typed, newest first
+  heading           ; non-nil when the next phrase is a heading's text
   ;; Typing in other programs, for `dictate-desktop'
   desktop           ; what the program in front got from dictate, or nil
   desktop-serial)   ; the engine's count of keys and focus changes then
@@ -1548,11 +1594,50 @@ An acronym such as ECG does not count: its capitals are not a sentence's."
     ;; A correction to nothing ("um" . "") leaves a double space.
     (string-trim (replace-regexp-in-string "  +" " " text))))
 
+(defun dictate--filler-at-p (start end)
+  "Return non-nil when the filler word from START to END is one to drop.
+Not when it is joined by a hyphen, or follows a number, as \"mm\" does."
+  (and (not (eq (char-before start) ?-))
+       (not (eq (char-after end) ?-))
+       (not (save-excursion
+              (goto-char start)
+              (skip-chars-backward " \t")
+              (memq (char-before) '(?0 ?1 ?2 ?3 ?4 ?5 ?6 ?7 ?8 ?9))))))
+
+(defun dictate--remove-fillers (text)
+  "Return TEXT without `dictate-filler-words' and the commas around them.
+At the start of a sentence, the word after a filler takes its capital."
+  (if (null dictate-filler-words)
+      text
+    (let ((filler (concat "\\b\\("
+                          (regexp-opt (mapcan (lambda (w) (list (downcase w) (capitalize w)))
+                                              (copy-sequence dictate-filler-words)))
+                          "\\)\\b"))
+          (case-fold-search nil))
+      (with-temp-buffer
+        (insert text)
+        ;; At a sentence start: "Um, the patient" -> "The patient".
+        (goto-char (point-min))
+        (while (re-search-forward
+                (concat "\\(?:\\`\\|[.?!][ \t]+\\)\\(" filler "[,.!?]?[ \t]*\\)")
+                nil t)
+          (when (dictate--filler-at-p (match-beginning 2) (match-end 2))
+            (replace-match "" t t nil 1)
+            (when (looking-at-p "[[:lower:]]")
+              (upcase-region (point) (1+ (point))))))
+        ;; Elsewhere: "is, uh, sharp" -> "is sharp".
+        (goto-char (point-min))
+        (while (re-search-forward (concat ",?[ \t]*" filler ",?") nil t)
+          (when (dictate--filler-at-p (match-beginning 1) (match-end 1))
+            (replace-match "" t t)))
+        (string-trim (replace-regexp-in-string "  +" " " (buffer-string)))))))
+
 (defun dictate--process-text (text)
-  "Return TEXT corrected and passed through `dictate-text-functions'.
-Return nil when TEXT is nil or a function drops it."
+  "Return TEXT without fillers, corrected, and passed through
+`dictate-text-functions'.  Return nil when TEXT is nil or a function
+drops it."
   (when text
-    (setq text (dictate--apply-corrections text))
+    (setq text (dictate--apply-corrections (dictate--remove-fillers text)))
     (let ((functions dictate-text-functions))
       (while (and functions text (not (string-empty-p text)))
         (setq text (funcall (pop functions) text))))
@@ -1570,7 +1655,21 @@ Return nil when TEXT is nil or a function drops it."
   "Type TEXT, one transcribed phrase, for SESSION.
 Spoken commands in TEXT (see `dictate-commands') are carried out.
 GAP is the seconds of quiet before the phrase, or nil.  When the
-buffer cannot be changed, the text goes to the kill ring."
+buffer cannot be changed, the text goes to the kill ring.  The phrase
+is one undo step."
+  (let ((buffer (marker-buffer (dictate--session-marker session))))
+    (when (buffer-live-p buffer)
+      (with-current-buffer buffer (undo-boundary)))
+    (unwind-protect
+        (dictate--insert-1 text session gap)
+      ;; A command may have moved where text goes to another buffer.
+      (dolist (b (list buffer (marker-buffer (dictate--session-marker session))))
+        (when (buffer-live-p b)
+          (with-current-buffer b (undo-boundary)))))))
+
+(defun dictate--insert-1 (text session gap)
+  "Type TEXT for SESSION, GAP seconds after the phrase before.
+See `dictate--insert'."
   (cond
    ((null text))                        ; nemo-speech failed and said so
    ((string-empty-p text)
@@ -1586,6 +1685,8 @@ buffer cannot be changed, the text goes to the kill ring."
                (dictate--insert-text item session (and first gap)))
               ((eq (car item) 'rest)
                (apply #'dictate--run-rest-command session (cdr item)))
+              ((eq (car item) 'text)
+               (apply #'dictate--run-text-command session (cdr item)))
               (t (dictate--run-command (cdr item) session)))
         (setq first nil))))))
 
@@ -1673,13 +1774,14 @@ word in lower case when joined, unless it is I or an acronym."
           (if (dictate--ordinary-capital-p text) (dictate--lower-first text) text))
       text)))
 
-(defun dictate--fit (text before after spaced &optional next)
+(defun dictate--fit (text before after spaced &optional next closing)
   "Return TEXT fitted between the text before and after point.
 BEFORE is the last character before point on the same line that is
 not a space or tab, or nil; AFTER is the character right after point,
 or nil; SPACED is non-nil when whitespace or a line start precedes point.
 NEXT is the first character after point on the same line that is not a
-space or tab; it defaults to AFTER."
+space or tab; it defaults to AFTER.  CLOSING is non-nil when BEFORE is
+a straight quote that closes a quotation rather than opening one."
   (let ((s text)
         (case-fold-search nil)
         (next (or next after)))
@@ -1697,14 +1799,15 @@ space or tab; it defaults to AFTER."
                (string-suffix-p "." s))
       (setq s (substring s 0 -1)))
     (when (and before (not spaced)
-               (not (memq before '(?\( ?\[ ?\{ ?\" ?' ?“ ?‘ ?/))))
+               (or closing
+                   (not (memq before '(?\( ?\[ ?\{ ?\" ?' ?“ ?‘ ?/ ?—)))))
       (setq s (concat " " s)))
     (when (and after (not (memq after '(?\s ?\t ?\n ?. ?, ?\; ?: ?! ?? ?\) ?\] ?\} ?\" ?' ?” ?’))))
       (setq s (concat s " ")))
     s))
 
 (defun dictate--context (pos)
-  "Return (BEFORE AFTER SPACED NEXT) for inserting at POS in the buffer.
+  "Return (BEFORE AFTER SPACED NEXT CLOSING) for inserting at POS.
 See `dictate--fit'."
   (save-excursion
     (goto-char pos)
@@ -1715,8 +1818,13 @@ See `dictate--fit'."
            (spaced (and (char-before pos)
                         (memq (char-before pos) '(?\s ?\t ?\n))))
            (before (progn (skip-chars-backward " \t")
-                          (and (not (bolp)) (char-before)))))
-      (list before after (or spaced (and (null before) t)) next))))
+                          (and (not (bolp)) (char-before))))
+           ;; A straight quote after a word closes a quotation.
+           (closing (and (memq before '(?\" ?'))
+                         (> (1- (point)) (line-beginning-position))
+                         (not (memq (char-before (1- (point)))
+                                    '(?\s ?\t ?\( ?\[ ?\{ ?\" ?“))))))
+      (list before after (or spaced (and (null before) t)) next closing))))
 
 (defun dictate--insert-text (text session &optional gap)
   "Type the dictated TEXT at SESSION's marker, fitted to its surroundings.
@@ -1729,7 +1837,11 @@ GAP is the seconds of quiet before it; see `dictate--join'."
                      session)
     (let ((marker (dictate--session-marker session)))
       (with-current-buffer (marker-buffer marker)
-        (let* ((joined (dictate--join text session gap))
+        (let* ((joined (if (dictate--session-heading session)
+                           ;; The heading "new heading" started, said alone.
+                           (progn (setf (dictate--session-heading session) nil)
+                                  (concat (dictate--title text) "\n"))
+                         (dictate--join text session gap)))
                (s (if dictate-smart-spacing
                       (apply #'dictate--fit joined (dictate--context marker))
                     joined))
@@ -1748,18 +1860,112 @@ The words may also be run together or joined by a hyphen (newline,
 new-line)."
   (concat "\\b" (mapconcat #'regexp-quote (split-string words) "[- ]?") "\\b"))
 
+(defconst dictate--literal-mark (string #xE000)
+  "Character put inside a command's words said after \"literal\".
+No command matches them then; it is taken out again before typing.")
+
+(defun dictate--protect-literal (text)
+  "Return TEXT with each command said after `dictate-literal-word' hidden.
+The literal word is dropped, and `dictate--literal-mark' goes after the
+first letter of the command's words, so that they are typed as words."
+  (if (not dictate-literal-word)
+      text
+    (let ((case-fold-search t)
+          (literal (concat "\\b" (regexp-quote dictate-literal-word) "[ \t,]+"))
+          (pos 0))
+      (while (string-match literal text pos)
+        (let* ((start (match-beginning 0))
+               (words (match-end 0))
+               (end (seq-reduce
+                     (lambda (best c)
+                       (if (and (eq (string-match (dictate--command-regexp (car c))
+                                                  text words)
+                                    words)
+                                (> (match-end 0) (or best 0)))
+                           (match-end 0)
+                         best))
+                     dictate-commands nil)))
+          (if (not end)
+              (setq pos words)
+            (setq text (concat (substring text 0 start)
+                               (substring text words (1+ words))
+                               dictate--literal-mark
+                               (substring text (1+ words))))
+            (setq pos (+ start (- end words) 1)))))
+      text)))
+
+(defun dictate--unprotect-literal (text)
+  "Return TEXT without the marks `dictate--protect-literal' put in it."
+  (and text (replace-regexp-in-string dictate--literal-mark "" text t t)))
+
 (defun dictate--parse-commands (text)
   "Split TEXT into strings to type and (command . ACTION) items.
 A phrase that is nothing but a command is that command.  A phrase
 that starts with a command marked `rest' is (rest WORDS ACTION REST),
 REST being the words said after it.  Commands marked to work anywhere
 are also found inside phrases, and those marked `end' as its last
-words."
+words.  Commands said after `dictate-literal-word' are typed as words."
+  (mapcar (lambda (item)
+            (cond ((stringp item) (dictate--unprotect-literal item))
+                  ((memq (car item) '(rest text))
+                   (list (car item) (nth 1 item) (nth 2 item)
+                         (dictate--unprotect-literal (nth 3 item))))
+                  (t item)))
+          (dictate--parse-protected (dictate--protect-literal text))))
+
+(defun dictate--text-commands (text)
+  "Return where commands marked `text' are said in TEXT.
+Each is (START END COMMAND), in order, none overlapping."
+  (let ((case-fold-search t)
+        (found nil))
+    (dolist (c dictate-commands)
+      (when (eq (nth 2 c) 'text)
+        (let ((pos 0))
+          (while (string-match (dictate--command-regexp (car c)) text pos)
+            (push (list (match-beginning 0) (match-end 0) c) found)
+            (setq pos (match-end 0))))))
+    (let ((end 0) (result nil))
+      (dolist (f (sort found (lambda (a b) (< (car a) (car b)))))
+        (when (>= (car f) end)
+          (push f result)
+          (setq end (nth 1 f))))
+      (nreverse result))))
+
+(defun dictate--parse-protected (text)
+  "Split TEXT, protected by `dictate--protect-literal', as
+`dictate--parse-commands' says.  Each command marked `text' is
+\(text WORDS ACTION REST), REST being the first words after it; the
+commands among the words after those follow it.  A phrase that starts
+with a command marked `rest' is that command."
+  (let ((found (dictate--text-commands text))
+        (plain nil))
+    (if (or (not found)
+            (progn (setq plain (dictate--parse-plain text))
+                   (and (null (cdr plain)) (eq (car-safe (car plain)) 'rest))))
+        (or plain (dictate--parse-plain text))
+      (let ((before (string-trim (substring text 0 (car (car found))))))
+        (append
+         (unless (string-empty-p before) (dictate--parse-plain before))
+         (cl-loop for (_start end c) in found
+                  for rest on found
+                  append
+                  (let* ((after (string-trim
+                                 (substring text end (and (cadr rest) (car (cadr rest))))
+                                 "[ \t,;:]+" "[ \t]+"))
+                         (items (unless (string-empty-p after)
+                                  (dictate--parse-plain after))))
+                    (if (stringp (car items))
+                        (cons (list 'text (car c) (nth 1 c) (car items)) (cdr items))
+                      (cons (list 'text (car c) (nth 1 c) "") items)))))))))
+
+(defun dictate--parse-plain (text)
+  "Split TEXT, which holds no command marked `text', as
+`dictate--parse-commands' says."
   (let* ((case-fold-search t)
          (rest-text nil)
          (whole (seq-find
                  (lambda (c)
-                   (and (not (eq (nth 2 c) 'rest))
+                   (and (not (memq (nth 2 c) '(rest text)))
                         (string-match-p
                          (concat "\\`[[:space:][:punct:]]*"
                                  (dictate--command-regexp (car c))
@@ -1833,7 +2039,9 @@ Return the new ITEMS, newest first."
   "Carry out the spoken command ACTION for SESSION.
 A string is typed as it is.  A punctuation mark goes right after the
 last word, replacing a mark dictation typed there.  A function is
-called with point where dictation types."
+called with point where dictation types.  A heading begun with
+\"new heading\" alone no longer waits for its text."
+  (setf (dictate--session-heading session) nil)
   (cond
    ((stringp action)
     (if (dictate--read-only-p session)
@@ -1856,7 +2064,17 @@ called with point where dictation types."
                            (dictate--typed-p session (1- (point))))
                   (backward-char))
                 (delete-region (point) end))))
-          (dictate--put action session)
+          ;; An opening mark keeps the space before it, but not at the
+          ;; start of a line or after another opening mark.
+          (dictate--put (if (and (string-prefix-p " " action)
+                                 (save-excursion
+                                   (goto-char marker)
+                                   (or (bolp)
+                                       (memq (char-before)
+                                             '(?\s ?\t ?\( ?\[ ?\{ ?\" ?“)))))
+                            (substring action 1)
+                          action)
+                        session)
           (setf (dictate--session-period session) nil)))))
    ((functionp action)
     (let* ((dictate--command-session session)
@@ -1892,6 +2110,107 @@ was.  An error is shown, not raised, so dictation goes on."
       (error (message "Dictate: \"%s\" failed: %s"
                       (downcase words) (error-message-string err))
              (dictate--feedback 'failed)))))
+
+(defun dictate--run-text-command (session words action text)
+  "Call ACTION, the spoken command WORDS, with TEXT where SESSION types.
+What it types is one step for `dictate-delete-last'.  When it does
+nothing, or the buffer cannot be changed, WORDS and TEXT are typed."
+  (let* ((marker (dictate--session-marker session))
+         (buffer (marker-buffer marker))
+         (said (string-trim (concat words " " text)))
+         (done
+          (and (not (dictate--read-only-p session))
+               (with-current-buffer buffer
+                 (let ((at-point (= (point) marker))
+                       (dictate--command-session session)
+                       (start (marker-position marker))
+                       (result nil))
+                   (save-excursion
+                     (goto-char marker)
+                     (setq result (funcall action text))
+                     (when result
+                       (push (cons (copy-marker start) (copy-marker (point)))
+                             (dictate--session-history session))
+                       (set-marker marker (point))
+                       (setf (dictate--session-period session) nil)))
+                   (when (and result at-point) (goto-char marker))
+                   result)))))
+    (unless done
+      (dictate--insert-text said session))))
+
+(defun dictate--outline-char ()
+  "Return the character that starts headings in this buffer, or nil.
+That is ?* in Org and ?# in Markdown."
+  (cond ((derived-mode-p 'org-mode) ?*)
+        ((derived-mode-p 'markdown-mode) ?#)))
+
+(defun dictate--heading-level (char)
+  "Return the level of the heading made of CHAR above point, or 0."
+  (save-excursion
+    (if (re-search-backward (format "^\\(%s+\\) " (regexp-quote (string char))) nil t)
+        (length (match-string 1))
+      0)))
+
+(defun dictate--fresh-line ()
+  "Start a new line at point, unless the line before point is empty."
+  (if (looking-back "^[ \t]*" (line-beginning-position))
+      (delete-region (line-beginning-position) (point))
+    (insert "\n")))
+
+(defun dictate--title (text)
+  "Return TEXT as a heading or item: trimmed, with a capital, and
+without a full stop, comma or semicolon at the end."
+  (let ((s (string-trim (string-trim text) nil "[.,;]+")))
+    (if (string-empty-p s) s
+      (concat (upcase (substring s 0 1)) (substring s 1)))))
+
+(defun dictate--new-heading (text deeper)
+  "Start a heading with TEXT, one level DEEPER than the one above if non-nil.
+Return nil outside Org and Markdown."
+  (when-let* ((char (dictate--outline-char)))
+    (let* ((above (dictate--heading-level char))
+           (level (if deeper (1+ above) (max 1 above)))
+           (title (dictate--title text)))
+      (dictate--fresh-line)
+      (insert (make-string level char) " ")
+      (if (string-empty-p title)
+          (when dictate--command-session
+            (setf (dictate--session-heading dictate--command-session) t))
+        (insert title "\n"))
+      t)))
+
+(defun dictate-new-heading (text)
+  "Start a heading with TEXT, at the level of the heading above.
+In Org and Markdown; say \"new heading\".  With TEXT \"\", what you say
+next is the heading.  Return nil elsewhere."
+  (dictate--new-heading text nil))
+
+(defun dictate-new-subheading (text)
+  "Start a heading with TEXT, one level below the heading above.
+In Org and Markdown; say \"new subheading\".  Return nil elsewhere."
+  (dictate--new-heading text t))
+
+(defun dictate--new-item (text checkbox)
+  "Start a list item with TEXT, with a CHECKBOX if non-nil.
+Return nil outside Org and Markdown."
+  (when (dictate--outline-char)
+    (let ((indent (save-excursion
+                    (beginning-of-line)
+                    (and (looking-at "\\([ \t]*\\)\\(?:[-+]\\|[0-9]+[.)]\\) ")
+                         (match-string 1)))))
+      (dictate--fresh-line)
+      (insert (or indent "") (if checkbox "- [ ] " "- ") (dictate--title text))
+      t)))
+
+(defun dictate-new-item (text)
+  "Start a list item with TEXT, below the one at point if there is one.
+In Org and Markdown; say \"new item\".  Return nil elsewhere."
+  (dictate--new-item text nil))
+
+(defun dictate-new-checkbox (text)
+  "Start a list item with a checkbox and TEXT.
+In Org and Markdown; say \"new checkbox\".  Return nil elsewhere."
+  (dictate--new-item text t))
 
 (defun dictate--feedback (result)
   "Let you hear RESULT, `done' or `failed', of a spoken command.
@@ -1933,7 +2252,8 @@ You can go on typing elsewhere meanwhile."
       (set-marker (dictate--session-marker session)
                   (window-point window) (window-buffer window))
       (setf (dictate--session-period session) nil
-            (dictate--session-copied session) nil)
+            (dictate--session-copied session) nil
+            (dictate--session-heading session) nil)
       (when dictate--command-session
         (setq dictate--marker-moved t)
         (dictate--feedback 'done))
@@ -1961,7 +2281,8 @@ goes one phrase further back."
         (if buffer-read-only
             (message "Dictate: the buffer is read-only")
           (delete-region (car last) (cdr last))
-          (setf (dictate--session-period session) nil)
+          (setf (dictate--session-period session) nil
+                (dictate--session-heading session) nil)
           (unless dictate--command-session
             (dictate--desktop-sync session))
           (message "Dictate: deleted")))
@@ -2260,9 +2581,10 @@ a spoken command: (\"switch language\" dictate-switch-language)."
           (cdr (assoc format dictate--file-extensions))))
 
 (defun dictate--correct-transcript (file)
-  "Make the corrections in the transcript FILE.
+  "Make the corrections in the transcript FILE, and leave out fillers.
 Subtitle numbers and times are left alone."
-  (when (append dictate-corrections (dictate--learned-corrections))
+  (when (or dictate-filler-words
+            dictate-corrections (dictate--learned-corrections))
     (with-temp-buffer
       (let ((coding-system-for-read 'utf-8)
             (coding-system-for-write 'utf-8))
@@ -2272,7 +2594,8 @@ Subtitle numbers and times are left alone."
           (let* ((line (buffer-substring (line-beginning-position) (line-end-position)))
                  (fixed (if (string-match-p "\\`\\(?:[0-9]*\\|WEBVTT.*\\|.*-->.*\\)\\'" line)
                             line
-                          (dictate--apply-corrections line))))
+                          (dictate--apply-corrections
+                           (dictate--remove-fillers line)))))
             (unless (equal fixed line)
               (delete-region (line-beginning-position) (line-end-position))
               (insert fixed)))

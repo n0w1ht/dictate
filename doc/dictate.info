@@ -31,7 +31,7 @@ In it, ‘i’ looks a key, command, setting or topic up in the index, and
 * Dictating::                   Starting, stopping, where the text goes.
 * Typing and dictating at once::  Moving where dictation types.
 * Other programs::              Dictating in a browser, mail, any program.
-* Voice commands::              New line, delete that, punctuation, your own.
+* Voice commands::              New line, delete that, punctuation, headings.
 * Fixing what it gets wrong::   Corrections, replay, vocabulary, dictionary.
 * Several languages::           Switching language between phrases.
 * Transcribing a file::         Videos and recordings to text or subtitles.
@@ -307,6 +307,7 @@ File: dictate.info,  Node: Voice commands,  Next: Fixing what it gets wrong,  Pr
 
 * Built-in commands::
 * Punctuation::
+* Headings and lists::
 * Adding your own::
 * Commands that take what you say next::
 
@@ -341,8 +342,11 @@ together or hyphenated ("newline").
    ‘M-x dictate-delete-last’ does what "delete that" does, and ‘M-x
 dictate-stop-dictating’ what "stop dictating" does.
 
+   ‘C-/’ also takes back one phrase at a time, with what was done to fit
+it in; what you typed yourself stays a separate step.
+
 
-File: dictate.info,  Node: Punctuation,  Next: Adding your own,  Prev: Built-in commands,  Up: Voice commands
+File: dictate.info,  Node: Punctuation,  Next: Headings and lists,  Prev: Built-in commands,  Up: Voice commands
 
 6.2 Punctuation
 ===============
@@ -353,14 +357,62 @@ replaces the one the model put at the end of the phrase, so "chest pain
 period" gives one full stop, and "heart rate" (pause) "comma" gives
 "heart rate,".
 
+   Brackets, quotes, the em dash and the ellipsis work anywhere in a
+phrase, with the spacing done for you: "chest pain open paren see above
+close paren" gives "chest pain (see above)".
+
+open paren, close paren   ‘(’ ‘)’
+open quote, close quote   ‘"’ ‘"’
+em dash                   ‘—’
+ellipsis, dot dot dot     ‘…’
+
    The others count only when said on their own, so "the colon absorbs
-water" is typed as it is.  The flip side: a phrase that really ends in
-"time period" is typed as "time.".
+water" is typed as it is.
+
+   To type a command's words instead, say "literal" before them: "last
+menstrual literal period" gives "last menstrual period", and "a literal
+new line" gives "a new line".  Before other words, "literal" is typed as
+it is ("a literal translation").  The word is ‘dictate-literal-word’;
+‘nil’ turns this off.
 
 
-File: dictate.info,  Node: Adding your own,  Next: Commands that take what you say next,  Prev: Punctuation,  Up: Voice commands
+File: dictate.info,  Node: Headings and lists,  Next: Adding your own,  Prev: Punctuation,  Up: Voice commands
 
-6.3 Adding your own
+6.3 Headings and lists
+======================
+
+In Org and Markdown you can start headings and list items as you talk,
+anywhere in a phrase.  Elsewhere the words are typed as said.
+
+new heading TEXT
+     A heading at the level of the one you are under (level 1 when there
+     is none), on a line of its own.  TEXT is the rest of the phrase,
+     without its full stop; the next phrase goes on the line below.
+     Said alone, the next phrase is the heading.
+new subheading TEXT
+     The same, one level deeper.
+new item TEXT
+     A new line ‘- TEXT’, indented like the item you are on.  The next
+     phrase goes on after TEXT, on the same line: "new item buy milk"
+     (pause) "and eggs" gives ‘- Buy milk and eggs.’
+new checkbox TEXT
+     The same, with ‘- [ ] ’.
+
+   "Seen today, new heading plan" (pause) "follow up in two weeks"
+gives:
+
+     Seen today,
+     * Plan
+     Follow up in two weeks.
+
+   "Delete that" and ‘C-/’ take back a heading or item like any phrase.
+To say these words as text, say "literal" first: "a literal new item on
+the menu".
+
+
+File: dictate.info,  Node: Adding your own,  Next: Commands that take what you say next,  Prev: Headings and lists,  Up: Voice commands
+
+6.4 Adding your own
 ===================
 
 Commands are in ‘dictate-commands’.  Each entry is the words, then a
@@ -375,10 +427,14 @@ in a phrase the words count:
      also as the last words of a phrase;
 ‘rest’
      at the start of a phrase, with the rest of it for the function
-     (*note Commands that take what you say next::).
+     (*note Commands that take what you say next::);
+‘text’
+     anywhere in a phrase, with the rest of it for the function, which
+     types where dictation types and returns non-nil when it did; see
+     ‘dictate-new-item’ for one.
 
      (add-to-list 'dictate-commands
-                  '("new heading" (lambda () (insert "\n* "))))
+                  '("sign off" (lambda () (insert "\n\nKind regards,"))))
      ;; Say "comma" anywhere in a phrase, not just at its end.
      (setq dictate-commands
            (cons '("comma" "," t)
@@ -390,7 +446,7 @@ there; the next phrase goes where it leaves point.
 
 File: dictate.info,  Node: Commands that take what you say next,  Prev: Adding your own,  Up: Voice commands
 
-6.4 Commands that take what you say next
+6.5 Commands that take what you say next
 ========================================
 
 With ‘rest’ as the third element, the words start a phrase and the rest
@@ -442,6 +498,13 @@ File: dictate.info,  Node: Corrections,  Next: Replaying and retranscribing,  Up
 7.1 Corrections
 ===============
 
+Filler words ("um", "uh", "erm", "hmm") are left out of what you dictate
+and of transcripts, with the commas around them: "The pain is, uh,
+sharp" is typed "The pain is sharp".  Only in lower case or starting a
+sentence, so "UM" stays, and never after a number or joined by a hyphen.
+Change the list with ‘dictate-filler-words’, or set it to ‘nil’ to keep
+them.
+
 ‘M-x dictate-correct’
      Put point on a misheard word, or select a phrase, and type what you
      meant: it is fixed there, and in everything you dictate or
@@ -450,8 +513,8 @@ File: dictate.info,  Node: Corrections,  Next: Replaying and retranscribing,  Up
    Corrections are kept in ‘~/.emacs.d/dictate/corrections.eld’
 (‘dictate-corrections-file’), as ‘(HEARD . MEANT)’ pairs.  They match
 whole words in any case; MEANT keeps its own capitals, or takes the
-capital HEARD had.  A correction to nothing drops a word, which is handy
-for "um".  You can also set some yourself:
+capital HEARD had.  A correction to nothing drops a word.  You can also
+set some yourself:
 
      (setq dictate-corrections '(("troponine" . "troponin")
                                  ("tug a" . "toggle")))
@@ -743,6 +806,11 @@ File: dictate.info,  Node: Text,  Next: Commands and corrections,  Prev: Pauses 
 ‘dictate-punctuation’
      ‘model’: the model punctuates; ‘spoken’: only the marks you say are
      typed.
+‘dictate-literal-word’
+     Said before a command's words, types them instead; ‘"literal"’.
+‘dictate-filler-words’
+     Words left out of what you dictate, with the commas around them;
+     ‘nil’ keeps them.
 ‘dictate-smart-spacing’
      Fit spaces and capitals to the text around, ‘t’.
 ‘dictate-text-functions’
@@ -875,12 +943,13 @@ Concept Index
 * aspell:                                Spell checking.       (line  6)
 * calls, transcribing:                   Transcribing a meeting.
                                                                (line  6)
-* corrections:                           Corrections.          (line  6)
+* checkboxes:                            Headings and lists.   (line  6)
+* corrections:                           Corrections.          (line 13)
 * desktop, dictating anywhere:           Other programs.       (line  6)
 * diarization:                           Transcribing a meeting.
                                                                (line 18)
 * dictate-after-insert-hook:             Your own steps.       (line 14)
-* dictate-after-insert-hook <1>:         Text.                 (line 13)
+* dictate-after-insert-hook <1>:         Text.                 (line 18)
 * dictate-audio-filter:                  Recording.            (line 15)
 * dictate-cancel:                        Starting and stopping.
                                                                (line 12)
@@ -892,11 +961,11 @@ Concept Index
 * dictate-commands:                      Adding your own.      (line  6)
 * dictate-commands <1>:                  Commands and corrections.
                                                                (line  6)
-* dictate-correct:                       Corrections.          (line  6)
-* dictate-corrections:                   Corrections.          (line  6)
+* dictate-correct:                       Corrections.          (line 13)
+* dictate-corrections:                   Corrections.          (line 13)
 * dictate-corrections <1>:               Commands and corrections.
                                                                (line 11)
-* dictate-corrections-file:              Corrections.          (line  6)
+* dictate-corrections-file:              Corrections.          (line 13)
 * dictate-corrections-file <1>:          Commands and corrections.
                                                                (line 13)
 * dictate-delete-last:                   Built-in commands.    (line 28)
@@ -912,6 +981,8 @@ Concept Index
 * dictate-file-format <1>:               Files and meetings.   (line  6)
 * dictate-file-speakers:                 Transcribing a file.  (line 19)
 * dictate-file-speakers <1>:             Files and meetings.   (line  9)
+* dictate-filler-words:                  Corrections.          (line  6)
+* dictate-filler-words <1>:              Text.                 (line 11)
 * dictate-input-args:                    Recording.            (line 12)
 * dictate-keep-audio:                    Recording.            (line 22)
 * dictate-keep-audio <1>:                Troubleshooting.      (line 25)
@@ -919,6 +990,8 @@ Concept Index
 * dictate-language <1>:                  Programs and model.   (line 27)
 * dictate-languages:                     Several languages.    (line  6)
 * dictate-languages <1>:                 Programs and model.   (line 29)
+* dictate-literal-word:                  Punctuation.          (line 24)
+* dictate-literal-word <1>:              Text.                 (line  9)
 * dictate-live:                          Starting and stopping.
                                                                (line 22)
 * dictate-live <1>:                      Pauses and phrases.   (line  6)
@@ -949,6 +1022,10 @@ Concept Index
 * dictate-model <1>:                     Programs and model.   (line  9)
 * dictate-nemo-directory:                Installing.           (line 39)
 * dictate-nemo-directory <1>:            Programs and model.   (line 12)
+* dictate-new-checkbox:                  Headings and lists.   (line  6)
+* dictate-new-heading:                   Headings and lists.   (line  6)
+* dictate-new-item:                      Headings and lists.   (line  6)
+* dictate-new-subheading:                Headings and lists.   (line  6)
 * dictate-play-args:                     Recording.            (line 31)
 * dictate-play-program:                  Recording.            (line 30)
 * dictate-program:                       Installing.           (line 39)
@@ -972,12 +1049,12 @@ Concept Index
 * dictate-server-port:                   Programs and model.   (line 22)
 * dictate-server-stop:                   Installing.           (line 51)
 * dictate-smart-spacing:                 Where the text goes.  (line 17)
-* dictate-smart-spacing <1>:             Text.                 (line  9)
+* dictate-smart-spacing <1>:             Text.                 (line 14)
 * dictate-stop-dictating:                Built-in commands.    (line 28)
 * dictate-stop-timeout:                  Recording.            (line 20)
 * dictate-switch-language:               Several languages.    (line  6)
 * dictate-text-functions:                Your own steps.       (line  6)
-* dictate-text-functions <1>:            Text.                 (line 11)
+* dictate-text-functions <1>:            Text.                 (line 16)
 * dictate-toggle:                        Starting and stopping.
                                                                (line  6)
 * dictate-transcribe-file:               Transcribing a file.  (line  6)
@@ -990,16 +1067,20 @@ Concept Index
 * dictating elsewhere:                   Typing and dictating at once.
                                                                (line  6)
 * enchant:                               Spell checking.       (line  6)
+* filler words:                          Corrections.          (line  6)
 * full stops, between phrases:           Sentences and pauses. (line  6)
+* headings:                              Headings and lists.   (line  6)
 * how it works:                          Overview.             (line  6)
 * IBus:                                  Other programs.       (line  6)
 * languages:                             Several languages.    (line  6)
+* lists:                                 Headings and lists.   (line  6)
+* literal:                               Punctuation.          (line 24)
 * marker, where text goes:               Where the text goes.  (line  6)
 * meetings:                              Transcribing a meeting.
                                                                (line  6)
 * microphone, choosing:                  Installing.           (line 47)
 * minibuffer, dictating into:            Where the text goes.  (line 13)
-* misheard words:                        Corrections.          (line  6)
+* misheard words:                        Corrections.          (line 13)
 * mode line:                             Starting and stopping.
                                                                (line 15)
 * NeMo-Speech:                           Overview.             (line 13)
@@ -1029,6 +1110,9 @@ Concept Index
 * tone:                                  Commands that take what you say next.
                                                                (line 29)
 * transcribing a video:                  Transcribing a file.  (line  6)
+* typing a command's words:              Punctuation.          (line 24)
+* um, uh:                                Corrections.          (line  6)
+* undo:                                  Built-in commands.    (line 31)
 * vocabulary:                            Vocabulary.           (line  6)
 * voice commands:                        Built-in commands.    (line  6)
 * voice mark:                            Typing and dictating at once.
@@ -1048,29 +1132,30 @@ Node: Punctuating yourself9251
 Node: Typing and dictating at once9609
 Node: Other programs10704
 Node: Voice commands13167
-Node: Built-in commands13423
-Node: Punctuation14483
-Node: Adding your own15101
-Node: Commands that take what you say next16185
-Node: Fixing what it gets wrong17893
-Node: Corrections18158
-Node: Replaying and retranscribing19240
-Node: Vocabulary20036
-Node: Spell checking20593
-Node: Several languages21344
-Node: Transcribing a file22233
-Node: Transcribing a meeting23301
-Node: Your own steps25335
-Node: Settings25949
-Node: Programs and model26288
-Node: Recording27588
-Node: Pauses and phrases28845
-Node: Text29911
-Node: Commands and corrections30432
-Node: Files and meetings31244
-Node: Troubleshooting31857
-Node: Key Index34339
-Node: Concept Index34759
+Node: Built-in commands13446
+Node: Punctuation14638
+Node: Headings and lists15840
+Node: Adding your own17028
+Node: Commands that take what you say next18318
+Node: Fixing what it gets wrong20026
+Node: Corrections20291
+Node: Replaying and retranscribing21719
+Node: Vocabulary22515
+Node: Spell checking23072
+Node: Several languages23823
+Node: Transcribing a file24712
+Node: Transcribing a meeting25780
+Node: Your own steps27814
+Node: Settings28428
+Node: Programs and model28767
+Node: Recording30067
+Node: Pauses and phrases31324
+Node: Text32390
+Node: Commands and corrections33135
+Node: Files and meetings33947
+Node: Troubleshooting34560
+Node: Key Index37042
+Node: Concept Index37462
 
 End Tag Table
 

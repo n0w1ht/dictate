@@ -311,6 +311,55 @@ Source #80
     (dictate--insert nil (dictate-test--session 1))
     (should (equal (buffer-string) ""))))
 
+(ert-deftest dictate-test-remove-fillers ()
+  (let ((dictate-filler-words '("um" "uh" "er" "erm" "hmm" "mm")))
+    (should (equal (dictate--remove-fillers "Um, the patient is stable.")
+                   "The patient is stable."))
+    (should (equal (dictate--remove-fillers "So, um, the patient") "So the patient"))
+    (should (equal (dictate--remove-fillers "The pain is, uh, sharp.")
+                   "The pain is sharp."))
+    (should (equal (dictate--remove-fillers "Hmm.") ""))
+    ;; Whole words only.
+    (should (equal (dictate--remove-fillers "An umbrella, erm, yes") "An umbrella yes"))
+    (should (equal (dictate--remove-fillers "Mm. Then he left.") "Then he left."))
+    (let ((dictate-filler-words nil))
+      (should (equal (dictate--remove-fillers "Um, the patient.") "Um, the patient.")))))
+
+(ert-deftest dictate-test-transcript-fillers ()
+  ;; Fillers leave file transcripts too, with no corrections set;
+  ;; subtitle numbers and times are left alone.
+  (let ((file (make-temp-file "dictate-transcript" nil ".srt"))
+        (dictate-corrections nil)
+        (dictate-corrections-file "/nonexistent/corrections.eld")
+        (dictate--file-corrections nil))
+    (unwind-protect
+        (progn
+          (write-region "1\n00:00:00,000 --> 00:00:02,000\nUm, hello there.\n" nil file)
+          (dictate--correct-transcript file)
+          (should (equal (with-temp-buffer (insert-file-contents file) (buffer-string))
+                         "1\n00:00:00,000 --> 00:00:02,000\nHello there.\n")))
+      (delete-file file))))
+
+(ert-deftest dictate-test-fillers-keep-clinical-words ()
+  ;; Millimetres, the ER, myeloma and abbreviations are not fillers.
+  (let ((dictate-filler-words (default-value 'dictate-filler-words)))
+    (dolist (text '("A 5 mm lesion." "Sent to the ER." "ER-positive breast cancer."
+                    "Known MM, on treatment." "Uveal melanoma (UM)."
+                    "Lesion 3 mm, irregular."))
+      (should (equal (dictate--remove-fillers text) text))))
+  ;; Even when you add "mm" yourself, a number keeps its unit.
+  (let ((dictate-filler-words '("mm" "um")))
+    (should (equal (dictate--remove-fillers "A 5 mm lesion.") "A 5 mm lesion."))
+    (should (equal (dictate--remove-fillers "Mm, yes.") "Yes."))
+    (should (equal (dictate--remove-fillers "Um-hmm, fine.") "Um-hmm, fine."))))
+
+(ert-deftest dictate-test-fillers-before-commands ()
+  ;; "Um, new line" is the command: the filler goes first.
+  (with-temp-buffer
+    (let ((session (dictate-test--session 1 :live t)))
+      (dictate--insert (dictate--process-text "Um, new line.") session)
+      (should (equal (buffer-string) "\n")))))
+
 (ert-deftest dictate-test-parse-commands ()
   (should (equal (dictate--parse-commands "New line.") '((command . "\n"))))
   (should (equal (dictate--parse-commands " newline") '((command . "\n"))))
@@ -327,6 +376,192 @@ Source #80
   ;; Words that merely contain a command are left alone.
   (should (equal (dictate--parse-commands "A pipeline renewal stays.")
                  '("A pipeline renewal stays."))))
+
+(ert-deftest dictate-test-brackets-and-quotes ()
+  (with-temp-buffer
+    (let ((session (dictate-test--session 1 :live t)))
+      (dictate--insert "Chest pain open paren see above close paren today." session)
+      (should (equal (buffer-string) "Chest pain (see above) today."))
+      (dictate--insert "He said open quote no close quote and left." session)
+      (should (equal (buffer-string)
+                     "Chest pain (see above) today. He said \"no\" and left."))))
+  (with-temp-buffer
+    (let ((session (dictate-test--session 1 :live t)))
+      (dictate--insert "Worse em dash much worse." session)
+      (should (equal (buffer-string) "Worse—much worse."))))
+  (with-temp-buffer
+    (let ((session (dictate-test--session 1 :live t)))
+      (dictate--insert "Wait dot dot dot then." session)
+      (should (equal (buffer-string) "Wait… then."))))
+  ;; At the start of a line, an opening mark gets no space before it.
+  (with-temp-buffer
+    (let ((session (dictate-test--session 1 :live t)))
+      (dictate--insert "New line, open paren, see above, close paren." session)
+      (should (equal (buffer-string) "\n(see above)")))))
+
+(ert-deftest dictate-test-literal ()
+  (let ((dictate-literal-word "literal"))
+    (with-temp-buffer
+      (let ((session (dictate-test--session 1 :live t)))
+        (dictate--insert "Last menstrual literal period." session)
+        (should (equal (buffer-string) "Last menstrual period."))))
+    (with-temp-buffer
+      (let ((session (dictate-test--session 1 :live t)))
+        (dictate--insert "A literal new line." session)
+        (should (equal (buffer-string) "A new line."))))
+    (with-temp-buffer
+      (let ((session (dictate-test--session 1 :live t)))
+        (dictate--insert "Literal new line." session)
+        (should (equal (buffer-string) "New line."))))
+    ;; Before words that are not a command, "literal" is just a word.
+    (with-temp-buffer
+      (let ((session (dictate-test--session 1 :live t)))
+        (dictate--insert "A literal translation." session)
+        (should (equal (buffer-string) "A literal translation."))))
+    (should-not (member '(command . ",")
+                        (dictate--parse-commands "say literal comma here"))))
+  (let ((dictate-literal-word nil))
+    (with-temp-buffer
+      (let ((session (dictate-test--session 1 :live t)))
+        (dictate--insert "A literal new line." session)
+        (should (equal (buffer-string) "A literal\n"))))))
+
+(ert-deftest dictate-test-undo-per-phrase ()
+  ;; One C-/ takes back one phrase, with what was done to fit it in.
+  (with-temp-buffer
+    (buffer-enable-undo)
+    (insert "Notes:")
+    (undo-boundary)
+    (let ((session (dictate-test--session (point-max) :live t)))
+      (dictate--insert "The heart pumps." session)
+      (dictate--insert "blood to the lungs." session) ; takes back a full stop
+      (dictate--insert "New line." session)
+      (let ((last-command nil)) (undo))
+      (should (equal (buffer-string) "Notes: The heart pumps blood to the lungs."))
+      (let ((last-command 'undo)) (undo))
+      (should (equal (buffer-string) "Notes: The heart pumps."))
+      (let ((last-command 'undo)) (undo))
+      (should (equal (buffer-string) "Notes:")))))
+
+;;;; Headings and lists
+
+;; markdown-mode is a package of its own; a stand-in will do.
+(unless (fboundp 'markdown-mode)
+  (define-derived-mode markdown-mode text-mode "Markdown"
+    "Stand-in for markdown-mode, for the tests."))
+
+(defun dictate-test--dictate (mode start &rest phrases)
+  "Dictate PHRASES at the end of a MODE buffer holding START.
+Return the buffer's text."
+  (with-temp-buffer
+    (funcall mode)
+    (insert start)
+    (let ((session (dictate-test--session (point-max) :live t)))
+      (dolist (phrase phrases) (dictate--insert phrase session))
+      (buffer-string))))
+
+(ert-deftest dictate-test-org-heading ()
+  (should (equal (dictate-test--dictate #'org-mode "* Visit\nSeen today."
+                                        "New heading plan.")
+                 "* Visit\nSeen today.\n* Plan\n"))
+  (should (equal (dictate-test--dictate #'org-mode "* Visit\nSeen today."
+                                        "New heading plan." "Follow up in two weeks.")
+                 "* Visit\nSeen today.\n* Plan\nFollow up in two weeks."))
+  (should (equal (dictate-test--dictate #'org-mode "* Visit\nSeen today."
+                                        "New heading plan." "Follow up in two weeks."
+                                        "New subheading meds.")
+                 "* Visit\nSeen today.\n* Plan\nFollow up in two weeks.\n** Meds\n")))
+
+(ert-deftest dictate-test-heading-alone ()
+  ;; Said on its own, the next phrase is the heading.
+  (should (equal (dictate-test--dictate #'org-mode "* Visit\n"
+                                        "New heading." "Plan." "Review labs.")
+                 "* Visit\n* Plan\nReview labs.")))
+
+(ert-deftest dictate-test-heading-mid-phrase ()
+  (should (equal (dictate-test--dictate #'org-mode "* A\n"
+                                        "That is all, new heading plan.")
+                 "* A\nThat is all,\n* Plan\n")))
+
+(ert-deftest dictate-test-org-items ()
+  (should (equal (dictate-test--dictate #'org-mode "" "New item buy milk.")
+                 "- Buy milk"))
+  (should (equal (dictate-test--dictate #'org-mode "" "New item buy milk." "and eggs.")
+                 "- Buy milk and eggs."))
+  ;; Two in one phrase.
+  (should (equal (dictate-test--dictate #'org-mode "" "New item buy milk."
+                                        "New item call mum, new checkbox pharmacy.")
+                 "- Buy milk\n- Call mum\n- [ ] Pharmacy"))
+  ;; A new item in a nested list keeps its indentation.
+  (should (equal (dictate-test--dictate #'org-mode "- A\n  - b" "New item c.")
+                 "- A\n  - b\n  - C")))
+
+(ert-deftest dictate-test-markdown-heading ()
+  (should (equal (dictate-test--dictate #'markdown-mode "# Notes\nText."
+                                        "New subheading plan.")
+                 "# Notes\nText.\n## Plan\n")))
+
+(ert-deftest dictate-test-heading-other-mode ()
+  ;; Outside Org and Markdown, the words are typed.
+  (should (equal (dictate-test--dictate #'text-mode "" "New heading plan.")
+                 "New heading plan.")))
+
+(ert-deftest dictate-test-heading-read-only ()
+  (let ((kill-ring nil) (kill-ring-yank-pointer nil))
+    (with-temp-buffer
+      (org-mode)
+      (setq buffer-read-only t)
+      (let ((session (dictate-test--session 1 :live t)))
+        (dictate--insert "New item buy milk." session)
+        (should (equal (buffer-string) ""))
+        (should (string-match-p "new item buy milk"
+                                (downcase (current-kill 0 t))))))))
+
+(ert-deftest dictate-test-heading-delete-that ()
+  (should (equal (dictate-test--dictate #'org-mode "* A\n"
+                                        "New heading plan." "Delete that.")
+                 "* A\n")))
+
+(ert-deftest dictate-test-literal-heading ()
+  (should (equal (dictate-test--dictate #'org-mode "" "A literal new item on the menu.")
+                 "A new item on the menu.")))
+
+(ert-deftest dictate-test-text-commands-with-rest ()
+  ;; Your own `rest' and `t' commands work beside headings and items.
+  (let ((dictate-commands (append '(("add a task" ignore rest) ("kolon" ":" t))
+                                  (default-value 'dictate-commands))))
+    (should (eq (car (car (dictate--parse-commands "Add a task call pharmacy.")))
+                'rest))
+    (should (member '(command . ":") (dictate--parse-commands "x kolon y")))
+    (should (eq (car (car (dictate--parse-commands "New item x."))) 'text))))
+
+(ert-deftest dictate-test-rest-command-before-item ()
+  ;; A phrase that starts with your own `rest' command is that command,
+  ;; even when "new item" is said in it.
+  (let ((dictate-commands (append '(("add a task" ignore rest))
+                                  (default-value 'dictate-commands))))
+    (should (equal (dictate--parse-commands "Add a task new item buy milk.")
+                   '((rest "add a task" ignore "new item buy milk"))))))
+
+(ert-deftest dictate-test-commands-inside-item ()
+  ;; Commands said after "new item" are carried out, not typed.
+  (should (equal (dictate-test--dictate
+                  #'org-mode "" "New item aspirin open paren 81 mg close paren.")
+                 "- Aspirin (81 mg)"))
+  (let ((dictate-commands (append '(("comma" "," t) ("kolon" ":" t))
+                                  (default-value 'dictate-commands))))
+    (should (equal (dictate-test--dictate #'org-mode "" "Plan kolon new item x comma y.")
+                   "Plan:\n- X, y."))))
+
+(ert-deftest dictate-test-heading-flag-cleared ()
+  ;; "New heading" taken back with "delete that" leaves the next phrase alone.
+  (should (equal (dictate-test--dictate #'org-mode "* Visit\n"
+                                        "New heading." "Delete that." "Seen today.")
+                 "* Visit\nSeen today."))
+  ;; So does a command in between.
+  (should (equal (dictate-test--dictate #'org-mode "* Visit\n"
+                                        "New heading." "New line." "Seen today.")
+                 "* Visit\n* \nSeen today.")))
 
 (ert-deftest dictate-test-commands-in-buffer ()
   (with-temp-buffer
@@ -1205,6 +1440,7 @@ DIR is its folder.  Skipped without python3 and curl."
   (let* ((dir (make-temp-file "dictate-srt" t))
          (srt (expand-file-name "t.srt" dir))
          (dictate-corrections '(("smart b one" . "SMARCB1") ("um" . "")))
+         (dictate-filler-words nil)     ; corrections alone
          (dictate-corrections-file (expand-file-name "none.eld" dir))
          (dictate--file-corrections nil))
     (unwind-protect

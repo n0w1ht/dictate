@@ -130,10 +130,16 @@ without punctuation, and only the marks you say are typed.
 | `M-x dictate-retranscribe` | transcribe the phrase at point again and replace its text, e.g. after adding a word to `dictate-vocabulary`; with `C-u`, say which language it was in |
 | `M-x dictate-switch-language` | dictate the next phrases in the next language of `dictate-languages`; with `C-u`, pick any |
 
+Filler words ("um", "uh", "erm", "hmm") are left out, with the commas
+around them: "The pain is, uh, sharp" is typed "The pain is sharp".
+Only in lower case or starting a sentence, so "UM" stays, and never
+after a number or joined by a hyphen. Change the list with
+`dictate-filler-words`, or set it to nil to keep them.
+
 Corrections learnt with `dictate-correct` are kept in
 `.emacs.d/dictate/corrections.eld`. They match whole words in any case,
-and a correction to nothing drops a word, which is handy for "um". You
-can also set them yourself:
+and a correction to nothing drops a word. You can also set them
+yourself:
 
 ```elisp
 (setq dictate-corrections '(("troponine" . "troponin")
@@ -290,27 +296,46 @@ Say a command on its own, with a short pause before and after it:
 | voice mark / type here | the next phrases go at the cursor, wherever it is now |
 | comma, period, full stop, question mark, exclamation mark | types that mark; also works as the last words of a phrase ("chest pain period") |
 | colon, semicolon | types that mark, when said on its own |
+| open paren / close paren, open quote / close quote | types `(` `)` or `"` `"`, anywhere in a phrase: "chest pain open paren see above close paren" gives "chest pain (see above)" |
+| em dash, ellipsis / dot dot dot | types `—` or `…`, anywhere in a phrase |
+| new heading / new subheading … | in Org and Markdown: a heading at the level above (or one deeper) with the rest of the phrase; the next phrase goes below it |
+| new item / new checkbox … | in Org and Markdown: a new `- ` or `- [ ] ` line with the rest of the phrase; the next phrase goes on after it |
+| literal … | types the command after it as words: "last menstrual literal period", "a literal new line" |
 
 A spoken mark replaces the one the model put at the end of the phrase,
 so "chest pain period" gives one full stop, and "heart rate" (pause)
 "comma" gives "heart rate,". A full stop you said is never taken back.
 
-Only "new line" and "new paragraph" are recognised inside a phrase.
-Comma, period, full stop, question mark and exclamation mark also work
+Only "new line", "new paragraph", brackets, quotes, the em dash and the
+ellipsis are recognised inside a phrase. Comma, period, full stop, question mark and exclamation mark also work
 at the end of a phrase, so a phrase that really ends in "time period"
-is typed as "time.". The others count only when said on their own, so
+is typed as "time." unless you say "time literal period". The others count only when said on their own, so
 "the colon absorbs water" is typed as it is. `M-x dictate-delete-last`
-does the same as "delete that".
+does the same as "delete that". `C-/` also takes back one phrase at a
+time, and leaves what you typed yourself as separate steps.
 
 Add your own in `dictate-commands`. Each entry is the words, then a
 string to type or a function to call where the text goes, then t if it
-should also work inside a phrase, or `end` if it should also work as
-the last words of one:
+should also work inside a phrase, `end` if it should also work as
+the last words of one, or `text` for a function that takes the rest of
+the phrase and types it where dictation goes (like `dictate-new-item`):
 
 ```elisp
 (add-to-list 'dictate-commands
-             '("new heading" (lambda () (insert "\n* "))))
+             '("sign off" (lambda () (insert "\n\nKind regards,"))))
 ```
+
+Headings and items work anywhere in a phrase: "seen today, new heading
+plan" (pause) "follow up in two weeks" gives
+
+```org
+Seen today,
+* Plan
+Follow up in two weeks.
+```
+
+"new item buy milk" (pause) "and eggs" gives `- Buy milk and eggs.`
+Elsewhere than Org and Markdown the words are typed as said.
 
 ### Commands that take what you say next
 
@@ -376,6 +401,8 @@ not to be taken for speech.
 | `dictate-live-min-level` | 150 | quietest sound counted as speech |
 | `dictate-live-show-level` | nil | show loudness/threshold in the mode line, for tuning |
 | `dictate-audio-filter` | `"highpass=f=100"` | ffmpeg filter on the mic; the default cuts low rumble (fans, hum) |
+| `dictate-literal-word` | `"literal"` | said before a command's words, types them instead; nil for none |
+| `dictate-filler-words` | um, uh, erm, hmm | words left out of what you dictate, with the commas around them; nil keeps them |
 | `dictate-smart-spacing` | t | fit spaces and capitals to the text around |
 | `dictate-max-seconds` | 600 | longest recording |
 | `dictate-meeting-input-args` | speakers + default mic | what `dictate-meeting` records (ffmpeg arguments) |

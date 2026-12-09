@@ -48,7 +48,7 @@ topic up in the index, and @kbd{s} searches the text.
 * Dictating::                   Starting, stopping, where the text goes.
 * Typing and dictating at once::  Moving where dictation types.
 * Other programs::              Dictating in a browser, mail, any program.
-* Voice commands::              New line, delete that, punctuation, your own.
+* Voice commands::              New line, delete that, punctuation, headings.
 * Fixing what it gets wrong::   Corrections, replay, vocabulary, dictionary.
 * Several languages::           Switching language between phrases.
 * Transcribing a file::         Videos and recordings to text or subtitles.
@@ -367,6 +367,7 @@ method over D-Bus, and the input method keeps nothing.
 @menu
 * Built-in commands::
 * Punctuation::
+* Headings and lists::
 * Adding your own::
 * Commands that take what you say next::
 @end menu
@@ -400,6 +401,10 @@ run together or hyphenated (``newline'').
 @kbd{M-x dictate-delete-last} does what ``delete that'' does, and
 @kbd{M-x dictate-stop-dictating} what ``stop dictating'' does.
 
+@cindex undo
+@kbd{C-/} also takes back one phrase at a time, with what was done to
+fit it in; what you typed yourself stays a separate step.
+
 @node Punctuation
 @section Punctuation
 
@@ -410,9 +415,70 @@ replaces the one the model put at the end of the phrase, so ``chest
 pain period'' gives one full stop, and ``heart rate'' (pause)
 ``comma'' gives ``heart rate,''.
 
+Brackets, quotes, the em dash and the ellipsis work anywhere in a
+phrase, with the spacing done for you: ``chest pain open paren see
+above close paren'' gives ``chest pain (see above)''.
+
+@multitable {open quote, close quote} {@samp{(} @samp{)}}
+@item open paren, close paren @tab @samp{(} @samp{)}
+@item open quote, close quote @tab @samp{"} @samp{"}
+@item em dash @tab @samp{—}
+@item ellipsis, dot dot dot @tab @samp{…}
+@end multitable
+
 The others count only when said on their own, so ``the colon absorbs
-water'' is typed as it is.  The flip side: a phrase that really ends
-in ``time period'' is typed as ``time.''.
+water'' is typed as it is.
+
+@vindex dictate-literal-word
+@cindex literal
+@cindex typing a command's words
+To type a command's words instead, say ``literal'' before them: ``last
+menstrual literal period'' gives ``last menstrual period'', and ``a
+literal new line'' gives ``a new line''.  Before other words,
+``literal'' is typed as it is (``a literal translation'').  The word is
+@code{dictate-literal-word}; @code{nil} turns this off.
+
+@node Headings and lists
+@section Headings and lists
+
+@cindex headings
+@cindex lists
+@cindex checkboxes
+@findex dictate-new-heading
+@findex dictate-new-subheading
+@findex dictate-new-item
+@findex dictate-new-checkbox
+In Org and Markdown you can start headings and list items as you talk,
+anywhere in a phrase.  Elsewhere the words are typed as said.
+
+@table @asis
+@item new heading @var{text}
+A heading at the level of the one you are under (level 1 when there is
+none), on a line of its own.  @var{text} is the rest of the phrase,
+without its full stop; the next phrase goes on the line below.  Said
+alone, the next phrase is the heading.
+@item new subheading @var{text}
+The same, one level deeper.
+@item new item @var{text}
+A new line @samp{- @var{text}}, indented like the item you are on.
+The next phrase goes on after @var{text}, on the same line: ``new item
+buy milk'' (pause) ``and eggs'' gives @samp{- Buy milk and eggs.}
+@item new checkbox @var{text}
+The same, with @samp{- [ ] }.
+@end table
+
+``Seen today, new heading plan'' (pause) ``follow up in two weeks''
+gives:
+
+@example
+Seen today,
+* Plan
+Follow up in two weeks.
+@end example
+
+``Delete that'' and @kbd{C-/} take back a heading or item like any
+phrase.  To say these words as text, say ``literal'' first: ``a literal
+new item on the menu''.
 
 @node Adding your own
 @section Adding your own
@@ -431,12 +497,16 @@ also inside a phrase, for words you would never dictate as text;
 also as the last words of a phrase;
 @item rest
 at the start of a phrase, with the rest of it for the function
-(@pxref{Commands that take what you say next}).
+(@pxref{Commands that take what you say next});
+@item text
+anywhere in a phrase, with the rest of it for the function, which
+types where dictation types and returns non-nil when it did; see
+@code{dictate-new-item} for one.
 @end table
 
 @lisp
 (add-to-list 'dictate-commands
-             '("new heading" (lambda () (insert "\n* "))))
+             '("sign off" (lambda () (insert "\n\nKind regards,"))))
 ;; Say "comma" anywhere in a phrase, not just at its end.
 (setq dictate-commands
       (cons '("comma" "," t)
@@ -499,6 +569,17 @@ when you use speakers rather than a headset.
 @node Corrections
 @section Corrections
 
+@vindex dictate-filler-words
+@cindex filler words
+@cindex um, uh
+Filler words (``um'', ``uh'', ``erm'', ``hmm'') are left out of what
+you dictate and of transcripts, with the commas around them: ``The
+pain is, uh, sharp'' is typed ``The pain is sharp''.  Only in lower
+case or starting a sentence, so ``UM'' stays, and never after a number
+or joined by a hyphen.
+Change the list with @code{dictate-filler-words}, or set it to
+@code{nil} to keep them.
+
 @findex dictate-correct
 @vindex dictate-corrections-file
 @vindex dictate-corrections
@@ -514,8 +595,8 @@ from then on.
 Corrections are kept in @file{~/.emacs.d/dictate/corrections.eld}
 (@code{dictate-corrections-file}), as @code{(HEARD . MEANT)} pairs.
 They match whole words in any case; MEANT keeps its own capitals, or
-takes the capital HEARD had.  A correction to nothing drops a word,
-which is handy for ``um''.  You can also set some yourself:
+takes the capital HEARD had.  A correction to nothing drops a word.
+You can also set some yourself:
 
 @lisp
 (setq dictate-corrections '(("troponine" . "troponin")
@@ -830,6 +911,11 @@ Show the loudness and the threshold in the mode line, for tuning.
 @item dictate-punctuation
 @code{model}: the model punctuates; @code{spoken}: only the marks you
 say are typed.
+@item dictate-literal-word
+Said before a command's words, types them instead; @code{"literal"}.
+@item dictate-filler-words
+Words left out of what you dictate, with the commas around them;
+@code{nil} keeps them.
 @item dictate-smart-spacing
 Fit spaces and capitals to the text around, @code{t}.
 @item dictate-text-functions
