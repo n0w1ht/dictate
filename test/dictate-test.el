@@ -7,12 +7,16 @@
 ;;; Code:
 
 (require 'ert)
+(require 'json)
 (require 'dictate)
 
 ;; Tests play no sounds, and leave your dictionary and corrections alone.
+;; They start no speech server unless they say so, as one of yours may
+;; be listening on the port.
 (setq dictate-command-feedback nil
       dictate-dictionary nil
-      dictate-corrections-file "/nonexistent/dictate/corrections.eld")
+      dictate-corrections-file "/nonexistent/dictate/corrections.eld"
+      dictate-server nil)
 
 (defconst dictate-test--dshow-new
   "[dshow @ 000001] \"Integrated Webcam\" (video)
@@ -852,6 +856,346 @@ Each call appends its arguments and the WAV length to DIR/calls."
           (should (= dictate--jobs 0)))
       (delete-directory dir t))))
 
+;;;; The speech server
+
+(defconst dictate-test--fake-server
+  (expand-file-name "fake-server.py"
+                    (file-name-directory (or load-file-name buffer-file-name)))
+  "A stand-in for nemo-speech serve, run by python3.")
+
+(defun dictate-test--fake-nemo-server (dir text)
+  "Write a fake nemo-speech in DIR whose serve command runs a fake server.
+Transcribe works as in `dictate-test--fake-nemo', printing TEXT; the
+server answers with TEXT too, from DIR/server-text.  Each start of the
+server appends its arguments to DIR/serve-args; it fails at once when
+DIR/serve-fail exists, and waits DIR/serve-sleep seconds before it
+listens when that exists."
+  (let ((f (dictate-test--fake-nemo dir text)))
+    (with-temp-buffer
+      (insert-file-contents f)
+      (goto-char (point-min))
+      (forward-line 2)                  ; after #!/bin/sh and dir=
+      (insert "if [ \"$1\" = serve ]; then\n"
+              "  echo \"$*\" >> \"$dir/serve-args\"\n"
+              "  [ -f \"$dir/serve-fail\" ] && exit 2\n"
+              "  [ -f \"$dir/serve-sleep\" ] && sleep \"$(cat \"$dir/serve-sleep\")\"\n"
+              "  exec python3 " (shell-quote-argument dictate-test--fake-server)
+              " \"$dir\" \"$@\"\n"
+              "fi\n")
+      (write-region nil nil f nil 'silent))
+    (let ((coding-system-for-write 'utf-8))
+      (write-region text nil (expand-file-name "server-text" dir) nil 'silent))
+    f))
+
+(defun dictate-test--lines (dir name)
+  "Return the lines of the file NAME in DIR, or nil when there is none."
+  (let ((f (expand-file-name name dir)))
+    (and (file-exists-p f)
+         (split-string (with-temp-buffer
+                         (let ((coding-system-for-read 'utf-8))
+                           (insert-file-contents f))
+                         (buffer-string))
+                       "\n" t))))
+
+(defmacro dictate-test--with-server (text &rest body)
+  "Run BODY with a fake nemo-speech whose server and transcribe print TEXT.
+DIR is its folder.  Skipped without python3 and curl."
+  (declare (indent 1))
+  `(progn
+     (skip-unless (and (executable-find "python3") (executable-find "curl")))
+     (let* ((dir (make-temp-file "dictate-server" t))
+            (dictate-program (dictate-test--fake-nemo-server dir ,text))
+            (dictate-model (let ((m (expand-file-name "test.gguf" dir)))
+                             (write-region "" nil m) m))
+            (dictate-device nil)
+            (dictate-extra-args nil)
+            (dictate-server t)
+            (dictate-server-port (+ 20000 (random 10000)))
+            (dictate-server-idle-minutes nil)
+            (dictate-language "en")
+            (dictate-punctuation 'model)
+            (dictate-vocabulary nil)
+            (dictate-vocabulary-from-corrections nil)
+            (dictate-corrections nil)
+            (dictate--server nil)
+            (dictate--server-failure nil)
+            (dictate--server-idle-timer nil)
+            (dictate--jobs 0)
+            (dictate--audio-directory nil))
+       (unwind-protect (progn ,@body)
+         (dictate-server-stop)
+         (dictate--delete-audio)
+         (delete-directory dir t)))))
+
+(ert-deftest dictate-test-server-starts-and-stops ()
+  (dictate-test--with-server "Hello."
+    (dictate--server-ensure)
+    (should (eq (dictate--server-state) 'starting))
+    (should (dictate-test--wait #'dictate--server-ready-p 10))
+    (should (eq (dictate--server-state) 'ready))
+    (let ((args (car (dictate-test--lines dir "serve-args")))
+          (file (dictate--server-file dictate--server))
+          (process (dictate--server-process dictate--server)))
+      (should (string-match-p "--host 127\\.0\\.0\\.1" args))
+      (should (string-match-p (format "--port %d" dictate-server-port) args))
+      (should (string-match-p "--no-ui" args))
+      ;; The key is in a file only you can read, never on a command line.
+      (should-not (string-match-p (regexp-quote (dictate--server-key)) args))
+      (should (= (file-modes file) #o600))
+      (should (string-match-p (regexp-quote (dictate--server-key))
+                              (with-temp-buffer (insert-file-contents file)
+                                                (buffer-string))))
+      (dictate-server-stop)
+      (should (dictate-test--wait (lambda () (not (process-live-p process))) 5))
+      (should (eq (dictate--server-state) 'off))
+      (should-not (file-exists-p file)))))
+
+(ert-deftest dictate-test-server-disabled ()
+  (dictate-test--with-server "Hello."
+    (let ((dictate-server nil))
+      (dictate--server-ensure)
+      (should-not dictate--server)
+      (should (eq (dictate--server-state) 'disabled)))))
+
+(ert-deftest dictate-test-server-restart-on-change ()
+  (dictate-test--with-server "Hello."
+    (dictate--server-ensure)
+    (should (dictate-test--wait #'dictate--server-ready-p 10))
+    (let ((dictate-model (expand-file-name "other.gguf" dir)))
+      (write-region "" nil dictate-model)
+      ;; The running server has the old model: not used any more.
+      (should-not (dictate--server-ready-p))
+      (dictate--server-ensure)
+      (should (dictate-test--wait #'dictate--server-ready-p 10))
+      (let ((starts (dictate-test--lines dir "serve-args")))
+        (should (= (length starts) 2))
+        (should (string-match-p "other\\.gguf" (cadr starts)))))))
+
+(ert-deftest dictate-test-server-start-failure ()
+  (dictate-test--with-server "Hello."
+    (let ((fail (expand-file-name "serve-fail" dir)))
+      (write-region "" nil fail)
+      (dictate--server-ensure)
+      (should (dictate-test--wait (lambda () (eq (dictate--server-state) 'failed)) 5))
+      ;; Not tried again with every phrase...
+      (dictate--server-ensure)
+      (sleep-for 0.5)
+      (should (= (length (dictate-test--lines dir "serve-args")) 1))
+      ;; ...but again the next time you dictate.
+      (delete-file fail)
+      (dictate--server-reset-failure)
+      (dictate--server-ensure)
+      (should (dictate-test--wait #'dictate--server-ready-p 10)))))
+
+(ert-deftest dictate-test-server-idle-stop ()
+  (dictate-test--with-server "Hello."
+    (let ((dictate-server-idle-minutes 0.02)) ; 1.2 seconds
+      (dictate--server-ensure)
+      (should (dictate-test--wait #'dictate--server-ready-p 10))
+      (should (dictate-test--wait (lambda () (eq (dictate--server-state) 'off)) 5)))))
+
+(defun dictate-test--server-ready ()
+  "Start the speech server and wait until it answers."
+  (dictate--server-ensure)
+  (should (dictate-test--wait #'dictate--server-ready-p 10)))
+
+(defun dictate-test--wav (dir)
+  "Write half a second of silence as a WAV file in DIR and return its name."
+  (let ((wav (expand-file-name "phrase.wav" dir)))
+    (dictate--write-wav (make-string 16000 0) wav)
+    wav))
+
+(defun dictate-test--transcribe-now (wav)
+  "Transcribe WAV with `dictate--transcribe' and return the text."
+  (let ((result 'none))
+    (dictate--transcribe wav (lambda (text) (setq result text)))
+    (should (dictate-test--wait (lambda () (not (eq result 'none))) 10))
+    result))
+
+(defun dictate-test--last-request (dir)
+  "Return the form fields of the last request the fake server in DIR got."
+  (json-read-from-string (car (last (dictate-test--lines dir "requests")))))
+
+(ert-deftest dictate-test-server-transcribe ()
+  (dictate-test--with-server "So I said hello to Dr. Müller."
+    (dictate-test--server-ready)
+    (let ((wav (dictate-test--wav dir)))
+      (should (equal (dictate-test--transcribe-now wav)
+                     "So I said hello to Dr. Müller."))
+      ;; The audio is left for the caller, to keep for replay.
+      (should (file-exists-p wav))
+      (should-not (dictate-test--lines dir "calls"))
+      (should (= (length (dictate-test--lines dir "requests")) 1))
+      (should (= dictate--jobs 0)))))
+
+(ert-deftest dictate-test-server-request-fields ()
+  (dictate-test--with-server "Hello."
+    (dictate-test--server-ready)
+    (let* ((wav (dictate-test--wav dir))
+           (commands nil)
+           (spy (lambda (&rest args) (push (plist-get args :command) commands))))
+      (let ((dictate-language "hu")
+            (dictate-punctuation 'spoken)
+            (dictate-vocabulary '("Dr. O'Brien" "@home" "a, b")))
+        (advice-add 'make-process :before spy)
+        (unwind-protect (dictate-test--transcribe-now wav)
+          (advice-remove 'make-process spy)))
+      (let ((request (dictate-test--last-request dir)))
+        (should (equal (alist-get 'language request) "hu"))
+        (should (equal (alist-get 'automatic_punctuation request) "false"))
+        (should (equal (alist-get 'response_format request) "text"))
+        (should (string-prefix-p "@" (alist-get 'file request)))
+        ;; Sent as written: quotes, commas and @ do not upset anything.
+        (should (equal (json-read-from-string (alist-get 'speech_contexts request))
+                       [((phrases . ["Dr. O'Brien" "@home" "a, b"]))])))
+      ;; The key is never on a command line.
+      (should commands)
+      (dolist (command commands)
+        (dolist (arg command)
+          (should-not (string-match-p (regexp-quote (dictate--server-key)) arg))))
+      ;; Without a language, vocabulary or `spoken', none of them is sent.
+      (let ((dictate-language nil))
+        (dictate-test--transcribe-now wav))
+      (let ((request (dictate-test--last-request dir)))
+        (should-not (assq 'language request))
+        (should-not (assq 'automatic_punctuation request))
+        (should-not (assq 'speech_contexts request))))))
+
+(ert-deftest dictate-test-server-foreign-port ()
+  ;; Something answers on the port, but turns the phrase down (another
+  ;; program, or a server that lost its key): the phrase is not lost.
+  (skip-unless (executable-find "ffprobe"))
+  (dictate-test--with-server "From the program.|Again from the program."
+    (write-region "401" nil (expand-file-name "server-status" dir))
+    (dictate-test--server-ready)
+    (let ((wav (dictate-test--wav dir)))
+      (should (equal (dictate-test--transcribe-now wav) "From the program."))
+      (should (eq (dictate--server-state) 'failed))
+      ;; The next phrase does not try the server again.
+      (should (equal (dictate-test--transcribe-now wav) "Again from the program."))
+      (should (= (length (dictate-test--lines dir "requests")) 1))
+      (should (= (length (dictate-test--lines dir "calls")) 2))
+      (should (= dictate--jobs 0)))))
+
+(ert-deftest dictate-test-server-dies ()
+  ;; The server goes away while it transcribes a phrase.
+  (skip-unless (executable-find "ffprobe"))
+  (dictate-test--with-server "From the program."
+    (write-region "1" nil (expand-file-name "server-delay" dir))
+    (dictate-test--server-ready)
+    (let ((wav (dictate-test--wav dir))
+          (result 'none))
+      (dictate--transcribe wav (lambda (text) (setq result text)))
+      (should (dictate-test--wait (lambda () (dictate-test--lines dir "requests")) 5))
+      (delete-process (dictate--server-process dictate--server))
+      (should (dictate-test--wait (lambda () (not (eq result 'none))) 10))
+      (should (equal result "From the program."))
+      (should (eq (dictate--server-state) 'failed))
+      (should (= dictate--jobs 0)))))
+
+(ert-deftest dictate-test-server-cancel ()
+  ;; Cancelling while the server transcribes: nothing typed, audio gone.
+  (dictate-test--with-server "Hello."
+    (write-region "1" nil (expand-file-name "server-delay" dir))
+    (dictate-test--server-ready)
+    (with-temp-buffer
+      (let* ((wav (dictate-test--wav dir))
+             (session (dictate--session-create
+                       :marker (copy-marker (point)) :live t
+                       :queue (list (list :wav wav :gap nil :language "en")))))
+        (dictate--next session)
+        (should (dictate-test--wait (lambda () (dictate-test--lines dir "requests")) 5))
+        (setf (dictate--session-cancelled session) t)
+        (should (dictate-test--wait (lambda () (= dictate--jobs 0)) 10))
+        (should (dictate-test--wait (lambda () (not (dictate--session-busy session))) 2))
+        (should (equal (buffer-string) ""))
+        (should-not (file-exists-p wav))))))
+
+(ert-deftest dictate-test-server-not-ready-uses-program ()
+  ;; While the server starts, phrases are transcribed as before.
+  (skip-unless (executable-find "ffprobe"))
+  (dictate-test--with-server "From the program."
+    (write-region "From the server." nil (expand-file-name "server-text" dir))
+    (write-region "1.5" nil (expand-file-name "serve-sleep" dir))
+    (let ((wav (dictate-test--wav dir)))
+      (should (equal (dictate-test--transcribe-now wav) "From the program."))
+      ;; It asked the server to start, for the next phrases.
+      (should (dictate-test--wait #'dictate--server-ready-p 10))
+      (should (equal (dictate-test--transcribe-now wav) "From the server.")))))
+
+(ert-deftest dictate-test-server-fallback-keeps-language ()
+  ;; A phrase dictated in Hungarian is transcribed in Hungarian when the
+  ;; server fails, even though the language was set only while it was sent.
+  (skip-unless (executable-find "ffprobe"))
+  (dictate-test--with-server "Szia."
+    (write-region "401" nil (expand-file-name "server-status" dir))
+    (dictate-test--server-ready)
+    (let ((wav (dictate-test--wav dir))
+          (result 'none))
+      (let ((dictate-language "hu"))
+        (dictate--transcribe wav (lambda (text) (setq result text))))
+      (should (dictate-test--wait (lambda () (not (eq result 'none))) 10))
+      (should (string-match-p "--language hu" (car (dictate-test--lines dir "calls")))))))
+
+(ert-deftest dictate-test-server-stop-while-sending ()
+  ;; Stopping the server while it transcribes a phrase is not a failure:
+  ;; the phrase is still typed, and the server starts again next time.
+  (skip-unless (executable-find "ffprobe"))
+  (dictate-test--with-server "From the program."
+    (write-region "1" nil (expand-file-name "server-delay" dir))
+    (dictate-test--server-ready)
+    (let ((wav (dictate-test--wav dir))
+          (result 'none))
+      (dictate--transcribe wav (lambda (text) (setq result text)))
+      (should (dictate-test--wait (lambda () (dictate-test--lines dir "requests")) 5))
+      (dictate-server-stop)
+      (should (dictate-test--wait (lambda () (not (eq result 'none))) 10))
+      (should (equal result "From the program."))
+      (should-not dictate--server-failure)
+      (should (eq (dictate--server-state) 'off)))))
+
+(ert-deftest dictate-test-server-port-in-use ()
+  ;; Something else listens on the port: dictate does not start a server
+  ;; there, nor send it anything.
+  (dictate-test--with-server "Hello."
+    (let* ((config (expand-file-name "other.yaml" dir))
+           (other (progn
+                    (write-region "http:\n  api-key: other\n" nil config)
+                    (make-process
+                     :name "dictate-test-other" :noquery t
+                     :command (list "python3" dictate-test--fake-server dir "serve"
+                                    "--port" (number-to-string dictate-server-port)
+                                    "--config" config)))))
+      (unwind-protect
+          (progn
+            (should (dictate-test--wait
+                     (lambda () (zerop (call-process "curl" nil nil nil "-s" "-o" null-device
+                                                     (dictate--server-url "/health"))))
+                     5))
+            (dictate--server-ensure)
+            (should (eq (dictate--server-state) 'failed))
+            (should (string-match-p "in use" dictate--server-failure))
+            (should-not (dictate-test--lines dir "serve-args")))
+        (delete-process other)))))
+
+(ert-deftest dictate-test-check-server ()
+  (let ((check (lambda ()
+                 (dictate-check)
+                 (with-current-buffer "*dictate-check*" (buffer-string)))))
+    (dictate-test--with-server "Hello."
+      (let ((dictate-server nil))
+        (should (string-match-p "^OK speech server: off (dictate-server is nil)"
+                                (funcall check))))
+      (should (string-match-p "^OK speech server: starts when you dictate"
+                              (funcall check)))
+      (dictate-test--server-ready)
+      (should (string-match-p (format "^OK speech server: running on 127\\.0\\.0\\.1:%d"
+                                      dictate-server-port)
+                              (funcall check)))
+      (dictate--server-fail "it stopped")
+      (should (string-match-p "^-- speech server: it stopped; phrases are transcribed one run at a time"
+                              (funcall check))))))
+
 (ert-deftest dictate-test-transcript-file ()
   (should (equal (dictate--transcript-file "/v/talk.mkv" "text") "/v/talk.txt"))
   (should (equal (dictate--transcript-file "/v/talk.mkv" "srt") "/v/talk.srt"))
@@ -1366,6 +1710,17 @@ Each call appends its arguments and the WAV length to DIR/calls."
 (defun dictate-test--typed ()
   "Return what the fake engine was sent, oldest first."
   (reverse (plist-get dictate-test--engine :typed)))
+
+(ert-deftest dictate-test-desktop-call-timeout ()
+  "A call to the engine gives up soon, so a stuck engine cannot freeze Emacs."
+  (require 'dbus)
+  (let (called)
+    (cl-letf (((symbol-function 'dbus-call-method)
+               (lambda (&rest args) (setq called args) nil)))
+      (dictate--desktop-call "Type" :uint32 2 "hi"))
+    (should (equal (memq :timeout called)
+                   (list :timeout dictate--desktop-timeout :uint32 2 "hi")))
+    (should (<= dictate--desktop-timeout 5000))))
 
 (ert-deftest dictate-test-desktop-type ()
   (dictate-test--with-desktop

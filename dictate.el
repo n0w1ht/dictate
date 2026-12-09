@@ -18,6 +18,7 @@
 ;;   M-x dictate-cancel              stop without transcribing
 ;;   M-x dictate-select-microphone   pick the microphone
 ;;   M-x dictate-check               show what is installed and found
+;;   M-x dictate-server-stop         free the memory the model holds
 ;;
 ;; After dictating:
 ;;
@@ -44,6 +45,9 @@
 ;; huggingface.co/oruk/orukeet) in ~/.nemo-speech/models/, or set
 ;; `dictate-program' and `dictate-model'.
 ;;
+;; The model stays loaded between phrases in a small server that only
+;; this Emacs can use, listening on 127.0.0.1; see `dictate-server'.
+;;
 ;; Orukeet writes capitals and punctuation itself.  Each phrase comes
 ;; back as a sentence of its own, so a phrase that follows a short pause
 ;; is joined to the one before it; see `dictate-sentence-pause'.  You can
@@ -66,6 +70,7 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'seq)
+(require 'json)
 
 ;;;; Options
 
@@ -121,6 +126,23 @@ nil lets it choose, which uses the graphics card when it can."
 (defcustom dictate-extra-args nil
   "More arguments for nemo-speech transcribe."
   :type '(repeat string))
+
+(defcustom dictate-server t
+  "When non-nil, keep the speech model loaded between phrases.
+nemo-speech then runs as a small server on this computer, started when
+you dictate, and each phrase is typed about a second sooner.  It
+listens only on 127.0.0.1 and answers only dictate.  Phrases are
+transcribed as before while it starts, or if it fails.  Needs curl."
+  :type 'boolean)
+
+(defcustom dictate-server-port 18179
+  "Port on 127.0.0.1 where the speech server of `dictate-server' listens."
+  :type 'integer)
+
+(defcustom dictate-server-idle-minutes 30
+  "Stop the speech server after this many minutes without dictation.
+That frees the memory the model holds.  nil keeps it until Emacs exits."
+  :type '(choice (const :tag "Until Emacs exits" nil) number))
 
 (defcustom dictate-file-format "text"
   "What `dictate-transcribe-file' writes.
@@ -465,7 +487,7 @@ Each is a plist: :wav, the audio file or nil; :language; :start and
 (defun dictate--mode-line-string ()
   "Return the mode line note for the current state."
   (concat
-   (when-let ((session dictate--recording))
+   (when-let* ((session dictate--recording))
      (propertize
       (concat
        (cond ((dictate--session-stopping session) " ● stopping")
@@ -528,7 +550,7 @@ Signal an error when it cannot be found, unless NOERROR."
              (equal (car dictate--program-cache) dir)
              (file-executable-p (cdr dictate--program-cache))
              (cdr dictate--program-cache))
-        (when-let ((found (and (file-directory-p dir)
+        (when-let* ((found (and (file-directory-p dir)
                                (dictate--newest-version
                                 (seq-filter
                                  (lambda (f) (and (file-regular-p f)
@@ -716,6 +738,10 @@ With MEETING, record `dictate-meeting-input-args' phrase by phrase."
                          (dictate--recording-ended session)))))
     (setq dictate--recording session
           dictate--last-session session)
+    ;; Load the model while you start talking; a server that failed
+    ;; before gets another chance.
+    (dictate--server-reset-failure)
+    (dictate--server-ensure)
     (dictate--update-mode-line)
     (if meeting
         (message "Dictate: transcribing the meeting; %s stops"
@@ -1102,7 +1128,29 @@ was changed in the meantime: then it goes after it."
 
 (defun dictate--transcribe (wav callback)
   "Turn WAV into text and call CALLBACK with the text.
-CALLBACK gets nil when nemo-speech fails.  WAV is left for the caller."
+CALLBACK gets nil when nemo-speech fails.  WAV is left for the caller.
+The speech server of `dictate-server' transcribes it when it is ready;
+otherwise, or when it fails, nemo-speech runs for this phrase alone."
+  (if (not (dictate--server-ready-p))
+      (progn (dictate--server-ensure)
+             (dictate--transcribe-alone wav callback))
+    (cl-incf dictate--jobs)
+    (dictate--update-mode-line)
+    ;; The language may be bound only while the phrase is sent.
+    (let ((language dictate-language))
+      (dictate--server-transcribe
+       wav
+       (lambda (text)
+         (setq dictate--jobs (max 0 (1- dictate--jobs)))
+         (dictate--update-mode-line)
+         (if (eq text 'fallback)
+             (let ((dictate-language language))
+               (dictate--transcribe-alone wav callback))
+           (funcall callback text)))))))
+
+(defun dictate--transcribe-alone (wav callback)
+  "Run nemo-speech to turn WAV into text, and call CALLBACK with the text.
+CALLBACK gets nil when nemo-speech fails."
   (let ((out (generate-new-buffer " *dictate-out*"))
         (err (generate-new-buffer " *dictate-err*")))
     (cl-incf dictate--jobs)
@@ -1129,7 +1177,7 @@ CALLBACK gets nil when nemo-speech fails.  WAV is left for the caller."
                           (dictate--tail (if (buffer-live-p err) err out))))
              (kill-buffer out)
              (when (buffer-live-p err)
-               (when-let ((p (get-buffer-process err))) (delete-process p))
+               (when-let* ((p (get-buffer-process err))) (delete-process p))
                (kill-buffer err)))
            (funcall callback text)))))))
 
@@ -1154,6 +1202,290 @@ In `spoken' punctuation the pronoun i is written I."
       (let ((case-fold-search nil))
         (replace-regexp-in-string "\\bi\\('\\(?:m\\|ll\\|ve\\|d\\)\\)?\\b" "I\\1" s t)))
      (t s))))
+
+;;;; Speech server
+
+;; nemo-speech loads the model each time it runs, which takes most of a
+;; second.  With `dictate-server', it runs once as a server that keeps
+;; the model loaded, and each phrase is sent to it with curl.  The
+;; server listens on 127.0.0.1 and wants a key that only this Emacs
+;; knows; the key is in a file only you can read, never on a command
+;; line, where other users could see it.
+
+(cl-defstruct (dictate--server (:constructor dictate--server-create))
+  "The running speech server."
+  process      ; nemo-speech serve
+  config       ; what it was started with, see `dictate--server-wanted'
+  file         ; its configuration file, holding the key
+  ready        ; non-nil once it answered
+  poll         ; timer asking whether it is ready
+  checking     ; non-nil while a readiness check runs
+  deadline)    ; when to give up waiting for it
+
+(defvar dictate--server nil
+  "The speech server, or nil.")
+
+(defvar dictate--server-failure nil
+  "Why the speech server failed, or nil.
+While set, phrases are transcribed without it, until you dictate again.")
+
+(defvar dictate--server-idle-timer nil
+  "Timer that stops the speech server when you stop dictating.")
+
+(defvar dictate--server-key nil
+  "The key the speech server wants, made once per Emacs.")
+
+(defconst dictate--server-start-seconds 60
+  "Seconds to wait for the speech server to answer after it starts.")
+
+(defun dictate--server-key ()
+  "Return the key the speech server wants."
+  (or dictate--server-key
+      (setq dictate--server-key
+            (substring (secure-hash 'sha256 (format "%s %s %s %s"
+                                                    (random t) (random)
+                                                    (current-time) (emacs-pid)))
+                       0 32))))
+
+(defun dictate--server-wanted ()
+  "Return what the speech server is started with, to see when it changed."
+  (list (dictate--program t) (dictate--model t) dictate-device dictate-server-port))
+
+(defun dictate--server-url (path)
+  "Return the address of PATH on the speech server."
+  (format "http://127.0.0.1:%d%s" dictate-server-port path))
+
+(defun dictate--server-ready-p ()
+  "Return non-nil when phrases can be sent to the speech server."
+  (and dictate-server
+       (not dictate--server-failure)
+       dictate--server
+       (dictate--server-ready dictate--server)
+       (process-live-p (dictate--server-process dictate--server))
+       (equal (dictate--server-config dictate--server) (dictate--server-wanted))))
+
+(defun dictate--server-state ()
+  "Return the state of the speech server.
+That is `disabled', `failed', `ready', `starting' or `off'."
+  (cond ((not dictate-server) 'disabled)
+        (dictate--server-failure 'failed)
+        ((dictate--server-ready-p) 'ready)
+        ((and dictate--server
+              (process-live-p (dictate--server-process dictate--server))
+              (equal (dictate--server-config dictate--server) (dictate--server-wanted)))
+         'starting)
+        (t 'off)))
+
+(defun dictate--server-ensure ()
+  "Start the speech server unless it runs, failed, or is turned off.
+A server started with another program, model, device or port is
+stopped and started again.  This returns at once; phrases go to the
+server once it answers."
+  (when (and dictate-server (not dictate--server-failure))
+    (let ((config (dictate--server-wanted)))
+      (unless (and dictate--server
+                   (process-live-p (dictate--server-process dictate--server))
+                   (equal (dictate--server-config dictate--server) config))
+        (dictate--server-stop-process)
+        (cond
+         ((not (executable-find "curl"))
+          (dictate--server-fail "curl not found"))
+         ((not (and (nth 0 config) (nth 1 config))))
+         ;; Another program, or a server left over from an Emacs that
+         ;; was killed, would answer in its place: send it nothing.
+         ((dictate--server-port-taken-p)
+          (dictate--server-fail
+           (format "port %d is in use by another program; set dictate-server-port"
+                   dictate-server-port)))
+         (t (dictate--server-launch config)))))))
+
+(defun dictate--server-port-taken-p ()
+  "Return non-nil when something listens on `dictate-server-port'."
+  ;; curl exits with 7 when nothing listens there.
+  (/= 7 (call-process (executable-find "curl") nil nil nil
+                      "-s" "-o" null-device "--max-time" "1"
+                      (dictate--server-url "/health"))))
+
+(defun dictate--server-launch (config)
+  "Start nemo-speech serve with CONFIG, from `dictate--server-wanted'."
+  (let* ((prefix (expand-file-name "server-" (dictate--audio-directory)))
+         (file (with-file-modes #o600
+                 (make-temp-file prefix nil ".yaml"
+                                 (format "http:\n  api-key: %s\n" (dictate--server-key)))))
+         (log (get-buffer-create " *dictate-server*"))
+         (server (dictate--server-create
+                  :config config :file file
+                  :deadline (+ (float-time) dictate--server-start-seconds))))
+    (with-current-buffer log (erase-buffer))
+    (setf (dictate--server-process server)
+          (make-process
+           :name "dictate-server"
+           :buffer log
+           :command (append (list (nth 0 config) "serve"
+                                  "--host" "127.0.0.1"
+                                  "--port" (number-to-string (nth 3 config))
+                                  "--asr-model" (nth 1 config)
+                                  "--no-ui" "--config" file)
+                            (when (nth 2 config) (list "--device" (nth 2 config))))
+           :connection-type 'pipe
+           :noquery t
+           :sentinel (lambda (process _event)
+                       (unless (process-live-p process)
+                         (when (eq dictate--server server)
+                           (let ((tail (dictate--tail log)))
+                             (dictate--server-fail
+                              (if (string-empty-p tail) "it stopped"
+                                (concat "it stopped: " tail)))))))))
+    (setf (dictate--server-poll server)
+          (run-at-time 0.3 0.3 #'dictate--server-check server))
+    (setq dictate--server server)))
+
+(defun dictate--server-check (server)
+  "Ask SERVER whether it is ready, unless a question is still open."
+  (cond
+   ((not (eq dictate--server server))
+    (cancel-timer (dictate--server-poll server)))
+   ((> (float-time) (dictate--server-deadline server))
+    (dictate--server-fail (format "no answer within %d seconds"
+                                  dictate--server-start-seconds)))
+   ((not (dictate--server-checking server))
+    (setf (dictate--server-checking server) t)
+    (let ((out (generate-new-buffer " *dictate-server-check*")))
+      (make-process
+       :name "dictate-server-check"
+       :buffer out
+       :command (list (executable-find "curl") "-s" "-o" "/dev/null"
+                      "-w" "%{http_code}" "--max-time" "2"
+                      (dictate--server-url "/health"))
+       :connection-type 'pipe
+       :noquery t
+       :sentinel
+       (lambda (process _event)
+         (unless (process-live-p process)
+           (setf (dictate--server-checking server) nil)
+           (when (and (eq dictate--server server)
+                      (equal (with-current-buffer out (buffer-string)) "200"))
+             (cancel-timer (dictate--server-poll server))
+             (setf (dictate--server-ready server) t)
+             (dictate--server-touch))
+           (kill-buffer out))))))))
+
+(defun dictate--server-arguments (wav)
+  "Return the curl arguments that send WAV to the speech server.
+The key is not among them: curl reads it from its input."
+  (append (list "-sS" "-K" "-" "--max-time" "120"
+                "-w" "\n%{http_code}"
+                "-F" (format "file=@\"%s\";type=audio/wav"
+                             (replace-regexp-in-string "[\"\\]" "\\\\\\&" wav))
+                "--form-string" "response_format=text")
+          (when dictate-language
+            (list "--form-string" (concat "language=" dictate-language)))
+          (when (eq dictate-punctuation 'spoken)
+            (list "--form-string" "automatic_punctuation=false"))
+          (when-let* ((phrases (dictate--vocabulary)))
+            (list "--form-string"
+                  (concat "speech_contexts="
+                          (json-encode (vector `((phrases . ,(vconcat phrases))))))))
+          (list (dictate--server-url "/v1/audio/transcriptions"))))
+
+(defun dictate--server-transcribe (wav callback)
+  "Send WAV to the speech server, and call CALLBACK with the text.
+When that fails, the server is stopped until you dictate again, and
+CALLBACK gets the symbol `fallback' instead.  A server that was stopped
+or replaced meanwhile is not taken to have failed."
+  (let ((out (generate-new-buffer " *dictate-out*"))
+        (err (generate-new-buffer " *dictate-err*"))
+        (server dictate--server))
+    (let ((process
+           (make-process
+            :name "dictate-send"
+            :buffer out
+            :command (cons (executable-find "curl") (dictate--server-arguments wav))
+            :stderr err
+            :connection-type 'pipe
+            :coding 'utf-8
+            :noquery t
+            :sentinel
+            (lambda (process _event)
+              (unless (process-live-p process)
+                (let* ((answer (with-current-buffer out (buffer-string)))
+                       (status (and (string-match "\n?\\([0-9]+\\)\\'" answer)
+                                    (match-string 1 answer)))
+                       (body (if status (substring answer 0 (match-beginning 0))
+                               answer))
+                       (text
+                        (if (and (zerop (process-exit-status process))
+                                 (equal status "200"))
+                            (progn (dictate--server-touch)
+                                   (dictate--clean body))
+                          (when (eq dictate--server server)
+                            (dictate--server-fail
+                             (cond ((not (zerop (process-exit-status process)))
+                                    (concat "curl: " (dictate--tail err)))
+                                   (t (format "it answered %s: %s" status
+                                              (string-trim body))))))
+                          'fallback)))
+                  (kill-buffer out)
+                  (when (buffer-live-p err)
+                    (when-let* ((p (get-buffer-process err))) (delete-process p))
+                    (kill-buffer err))
+                  (funcall callback text)))))))
+      (process-send-string
+       process (format "header = \"Authorization: Bearer %s\"\n" (dictate--server-key)))
+      (process-send-eof process))))
+
+(defun dictate--server-touch ()
+  "Put off stopping the speech server for `dictate-server-idle-minutes'."
+  (when (timerp dictate--server-idle-timer)
+    (cancel-timer dictate--server-idle-timer))
+  (setq dictate--server-idle-timer
+        (and (numberp dictate-server-idle-minutes)
+             (run-at-time (* 60 dictate-server-idle-minutes) nil
+                          #'dictate--server-idle))))
+
+(defun dictate--server-idle ()
+  "Stop the speech server, unless you are dictating or a phrase is out."
+  (if (or dictate--recording (> dictate--jobs 0))
+      (dictate--server-touch)
+    (dictate-server-stop)))
+
+(defun dictate--server-stop-process ()
+  "Stop the speech server and remove its file."
+  (when-let* ((server dictate--server))
+    (setq dictate--server nil)
+    (when (timerp (dictate--server-poll server))
+      (cancel-timer (dictate--server-poll server)))
+    (when (process-live-p (dictate--server-process server))
+      (delete-process (dictate--server-process server)))
+    (ignore-errors (delete-file (dictate--server-file server)))))
+
+(defun dictate--server-fail (reason)
+  "Stop the speech server, which failed for REASON, until you dictate again."
+  (unless dictate--server-failure
+    (message "Dictate: speech server unavailable (%s); transcribing without it"
+             reason))
+  (setq dictate--server-failure reason)
+  (dictate--server-stop-process))
+
+(defun dictate--server-reset-failure ()
+  "Let the speech server be tried again after it failed."
+  (setq dictate--server-failure nil))
+
+;;;###autoload
+(defun dictate-server-stop ()
+  "Stop the speech server, freeing the memory the model holds.
+It starts again when you dictate."
+  (interactive)
+  (let ((running dictate--server))
+    (dictate--server-stop-process)
+    (when (timerp dictate--server-idle-timer)
+      (cancel-timer dictate--server-idle-timer))
+    (setq dictate--server-idle-timer nil)
+    (when (called-interactively-p 'interactive)
+      (message (if running "Dictate: speech server stopped"
+                 "Dictate: the speech server was not running")))))
+
+(add-hook 'kill-emacs-hook #'dictate-server-stop)
 
 ;;;; Corrections
 
@@ -1664,9 +1996,9 @@ goes one phrase further back."
 
 (defun dictate--forget (phrase)
   "Delete PHRASE's audio and markers."
-  (when-let ((wav (plist-get phrase :wav))) (ignore-errors (delete-file wav)))
+  (when-let* ((wav (plist-get phrase :wav))) (ignore-errors (delete-file wav)))
   (dolist (key '(:start :end))
-    (when-let ((m (plist-get phrase key))) (set-marker m nil))))
+    (when-let* ((m (plist-get phrase key))) (set-marker m nil))))
 
 (defun dictate--remember (wav language start end)
   "Remember a phrase: its audio WAV, its LANGUAGE, and its text from START to END.
@@ -1767,7 +2099,7 @@ the phrase was in; otherwise the language it was dictated in is used."
       (dictate--transcribe
        wav
        (lambda (text)
-         (when-let ((text (dictate--process-text text)))
+         (when-let* ((text (dictate--process-text text)))
            (plist-put phrase :language language)
            (dictate--replace-phrase phrase text)))))))
 
@@ -2057,6 +2389,11 @@ format and where to write the transcript."
 (defconst dictate--desktop-buffer " *dictate-desktop*"
   "Buffer holding what `dictate-desktop' typed in the program in front.")
 
+(defconst dictate--desktop-timeout 2000
+  "Milliseconds to wait for dictate's IBus engine to answer.
+Emacs waits for the answer and does nothing else meanwhile, so this is
+short: an engine that does not answer gives an error, not a freeze.")
+
 (defconst dictate--desktop-context 200
   "Characters before the cursor in the program in front to fit text to.")
 
@@ -2066,7 +2403,8 @@ format and where to write the transcript."
   "Call METHOD of dictate's IBus engine with ARGS, and return its answer."
   (require 'dbus)
   (apply #'dbus-call-method :session dictate--desktop-service
-         dictate--desktop-path dictate--desktop-service method args))
+         dictate--desktop-path dictate--desktop-service method
+         :timeout dictate--desktop-timeout args))
 
 (defun dictate--desktop-p (session)
   "Return non-nil when SESSION types into the program in front."
@@ -2220,6 +2558,17 @@ spoken command.  See `dictate-meeting-input-args'."
                                1048576))
                   "none; set dictate-model")
                 "\n")
+        (let ((state (dictate--server-state)))
+          (insert (funcall ok (not (eq state 'failed))) "speech server: "
+                  (pcase state
+                    ('disabled "off (dictate-server is nil)")
+                    ('ready (format "running on 127.0.0.1:%d" dictate-server-port))
+                    ('starting "starting")
+                    ('failed (format "%s; phrases are transcribed one run at a time"
+                                     dictate--server-failure))
+                    (_ (if (executable-find "curl") "starts when you dictate"
+                         "needs curl; install it with your package manager")))
+                  "\n"))
         (insert (funcall ok mics) "microphones: "
                 (if mics (mapconcat #'car mics ", ") "none found") "\n")
         (insert "    using: " (or dictate-microphone

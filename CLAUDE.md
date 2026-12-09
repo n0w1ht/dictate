@@ -21,8 +21,8 @@ make info     # rebuild doc/dictate.info and doc/dir from doc/dictate.texi
 emacs -Q --batch -L . -f batch-byte-compile dictate.el; rm -f dictate.elc
 ```
 
-- Byte-compiling currently gives only the `when-let` obsolescence warnings
-  (Emacs 31+). Add no new warnings. A variable you let-bind must be
+- Byte-compiling gives no warnings; keep it that way (use `when-let*`,
+  not the obsolete `when-let`). A variable you let-bind must be
   `defvar`ed *before* the binding, or the binding is lexical and does nothing.
 - Local Emacs is 32.0.50; `Package-Requires` says 27.1. Don't use newer APIs
   without a fallback. There is no CI.
@@ -66,6 +66,15 @@ dictate--insert: dictate--process-text (corrections, then
   that buffer against what was sent. `dictate--desktop-check` starts the
   buffer afresh when the engine's key/focus serial changed. Tests fake
   the engine through `dictate--desktop-call`.
+- `dictate--transcribe` sends the phrase to the speech server
+  (`;;;; Speech server`, `nemo-speech serve` on 127.0.0.1 with a key in a
+  0600 file, via curl) when `dictate--server-ready-p`, else runs
+  `dictate--transcribe-alone` (one nemo-speech per phrase) and asks the
+  server to start. Any server failure falls back to the alone path for
+  that phrase and backs off until the next `dictate--start`. Meeting
+  speaker labels and file transcription always use the CLI. The test
+  file sets `dictate-server` nil; server tests use
+  `dictate-test--with-server` and `test/fake-server.py`.
 - Corrections run before command parsing, so a correction can map a misheard
   command to the command's words (`("kama" . "comma")`).
 

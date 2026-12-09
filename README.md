@@ -68,6 +68,19 @@ For `C-h R` to find it before dictate has loaded, add to the
 
 After editing `doc/dictate.texi`, rebuild it with `make info`.
 
+### The speech server
+
+Loading the model takes most of a second, so dictate keeps it loaded:
+when you start dictating, it starts nemo-speech as a small server, and
+each phrase is typed about a second sooner. It needs curl. The server
+listens only on this computer (127.0.0.1, port `dictate-server-port`,
+18179) and answers only dictate, with a key kept in a file only you can
+read. It stops after `dictate-server-idle-minutes` (30) without
+dictation, or with `M-x dictate-server-stop`, which frees the memory the
+model holds (about 1.3 GB). While it starts, or if it fails, phrases are
+transcribed as before, one run of nemo-speech each; `M-x dictate-check`
+says which. To never start it, set `dictate-server` to nil.
+
 ## Use
 
 - `C-c v`: start dictating at the cursor. The mode line shows
@@ -348,6 +361,9 @@ not to be taken for speech.
 | `dictate-recent-phrases` | 20 | phrases whose audio is kept for replay and retranscribe; 0 keeps none |
 | `dictate-play-program` | `"ffplay"` | plays a phrase (`dictate-play-args` are its arguments) |
 | `dictate-languages` | `("en")` | languages `dictate-switch-language` goes through |
+| `dictate-server` | t | keep the model loaded in a server on this computer, so phrases come about a second sooner |
+| `dictate-server-port` | 18179 | port on 127.0.0.1 the server listens on |
+| `dictate-server-idle-minutes` | 30 | stop the server after this long without dictation; nil keeps it until Emacs exits |
 | `dictate-device` | nil | `"cpu"`, `"vulkan"`, `"cuda"`, `"metal"`; nil picks the graphics card when it can |
 | `dictate-extra-args` | nil | more arguments for `nemo-speech transcribe` |
 | `dictate-file-format` | `"text"` | what `dictate-transcribe-file` writes: `"text"`, `"srt"` or `"vtt"` |
@@ -396,6 +412,11 @@ not to be taken for speech.
 - **"nemo-speech failed: ..."**: the message ends with what nemo-speech
   said. Run `M-x dictate-check` to see which program and model are used.
   If the graphics card is the problem, set `dictate-device` to `"cpu"`.
+- **"speech server unavailable (...)"**: dictation goes on without it,
+  a little slower, and it is tried again the next time you dictate. If
+  it says the port is in use, another program has port 18179: set
+  `dictate-server-port` to another number. The server's own messages
+  are in the hidden buffer ` *dictate-server*`.
 
 Recording uses PulseAudio on GNU/Linux, DirectShow on Windows and
 AVFoundation on macOS; set `dictate-microphone` or `dictate-input-args`
