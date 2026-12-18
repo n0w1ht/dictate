@@ -872,6 +872,36 @@ turn a plist @code{(:start :end :speaker)} in order of time (turns may
 overlap a little), or @code{(:error @var{message})}.  The model is
 @code{dictate-diarization-model}.
 
+@findex dictate-record
+@findex dictate-record-stop
+@findex dictate-transcribe-phrase
+@cindex recording, for other packages
+For something short you say, such as an answer in a language drill,
+@code{dictate-record} starts recording the microphone and returns the
+recording, and @code{dictate-record-stop} stops it and returns the WAV
+file, or @code{nil} when nothing was recorded.  The file is in a
+folder only you can read; delete it when you are done, and what is
+left goes when Emacs exits.  Recording also starts the speech server,
+so that @code{dictate-transcribe-phrase} is quick: it calls you back
+once with @code{(:text @var{string})} or @code{(:error
+@var{message})}, and takes @code{:language} and @code{:corrections} as
+@code{dictate-transcribe-words} does.
+
+@lisp
+(let ((recording (dictate-record)))
+  (read-key "Speak, then press a key")
+  (let ((wav (dictate-record-stop recording)))
+    (dictate-transcribe-phrase wav
+      (lambda (result)
+        (delete-file wav)
+        (message "%s" (or (plist-get result :text)
+                          (plist-get result :error))))
+      :language "hu" :corrections nil)))
+@end lisp
+
+@code{dictate-record} stops by itself after @code{dictate-max-seconds},
+or after the seconds you give it.
+
 @node Settings
 @chapter Settings
 

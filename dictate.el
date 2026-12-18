@@ -1214,15 +1214,19 @@ otherwise, or when it fails, nemo-speech runs for this phrase alone."
              (dictate--transcribe-alone wav callback))
     (cl-incf dictate--jobs)
     (dictate--update-mode-line)
-    ;; The language may be bound only while the phrase is sent.
-    (let ((language dictate-language))
+    ;; The settings may be bound only while the phrase is sent.
+    (let ((language dictate-language)
+          (clean dictate-use-corrections)
+          (punctuation dictate-punctuation))
       (dictate--server-transcribe
        wav
        (lambda (text)
          (setq dictate--jobs (max 0 (1- dictate--jobs)))
          (dictate--update-mode-line)
          (if (eq text 'fallback)
-             (let ((dictate-language language))
+             (let ((dictate-language language)
+                   (dictate-use-corrections clean)
+                   (dictate-punctuation punctuation))
                (dictate--transcribe-alone wav callback))
            (funcall callback text)))))))
 
@@ -3001,6 +3005,113 @@ only while it runs, in a folder only you can read."
                                            (list :error again)
                                          (funcall read (list :speakers-error
                                                              failure)))))))))))))
+    nil))
+
+;;;; Recording and short phrases for other packages
+
+;; For a package that records you saying something short and wants the
+;; text, such as a language drill: the microphone, and the speech server
+;; that keeps the model loaded between phrases.
+
+;;;###autoload
+(defun dictate-record (&optional max-seconds)
+  "Start recording the microphone, and return the recording.
+It goes to a new WAV in a folder only you can read; stop it with
+`dictate-record-stop', which gives you the file.  It stops by itself
+after MAX-SECONDS, by default `dictate-max-seconds'.  The microphone
+and its filter are dictate's (`dictate-select-microphone',
+`dictate-audio-filter').  The speech server starts too, so that
+`dictate-transcribe-phrase' is quick when you stop."
+  (let* ((ffmpeg (dictate--ffmpeg))
+         (wav (make-temp-file (expand-file-name "record-" (dictate--audio-directory))
+                              nil ".wav"))
+         (process
+          (make-process
+           :name "dictate-record-file"
+           :command (append (list ffmpeg "-hide_banner" "-loglevel" "error" "-nostats")
+                            (dictate--input-arguments)
+                            (list "-t" (number-to-string (or max-seconds dictate-max-seconds))
+                                  "-ac" "1" "-ar" "16000")
+                            (when (and dictate-audio-filter
+                                       (not (string-empty-p dictate-audio-filter)))
+                              (list "-af" dictate-audio-filter))
+                            (list "-y" wav))
+           :connection-type 'pipe
+           :noquery t
+           :stderr (get-buffer-create " *dictate-record-file*"))))
+    (process-put process 'dictate-file wav)
+    (when (and (dictate--program t) (dictate--model t))
+      (dictate--server-reset-failure)
+      (dictate--server-ensure))
+    process))
+
+(defun dictate-record-stop (recording)
+  "Stop RECORDING, from `dictate-record', and return its WAV file.
+Return nil when nothing was recorded, as when the microphone couldn't
+be opened.  Delete the file when you are done with it; what is left
+is deleted when Emacs exits."
+  (let ((wav (process-get recording 'dictate-file)))
+    (when (process-live-p recording)
+      ;; ffmpeg stops cleanly, finishing the WAV, when it reads q.
+      (ignore-errors (process-send-string recording "q"))
+      (with-timeout (dictate-stop-timeout (delete-process recording))
+        (while (process-live-p recording)
+          (accept-process-output recording 0.05))))
+    (if (and (zerop (process-exit-status recording))
+             (> (or (file-attribute-size (file-attributes wav)) 0) 44))
+        wav
+      (ignore-errors (delete-file wav))
+      nil)))
+
+;;;###autoload
+(defun dictate-transcribe-phrase (file callback &rest options)
+  "Transcribe the short recording FILE, and give CALLBACK the text.
+FILE is any audio ffmpeg reads, such as a WAV from `dictate-record'.
+The speech server transcribes it when it is ready, which is quick;
+otherwise nemo-speech runs for it alone.  OPTIONS is a plist:
+
+  :language     a code such as \"hu\", or `auto' to let the model
+                tell; by default `dictate-language'.
+  :corrections  t or nil: make corrections, leave out fillers and
+                favour your vocabulary, or give exactly what the model
+                heard; by default `dictate-use-corrections'.
+
+CALLBACK is called once with (:text STRING) when it worked, or
+\(:error MESSAGE).  Settings are read when you call it.  FILE is left
+as it is; the copy made to read it is deleted."
+  (setq file (expand-file-name file))
+  (unless (file-readable-p file)
+    (user-error "Dictate: cannot read %s" file))
+  (let* ((ffmpeg (dictate--ffmpeg))
+         (language (let ((l (plist-get options :language)))
+                     (cond ((memq l '(auto nil)) (if (eq l 'auto) nil dictate-language))
+                           ((equal l "auto") nil)
+                           (t l))))
+         (clean (if (plist-member options :corrections)
+                    (plist-get options :corrections)
+                  (dictate--clean-up-p)))
+         (wav (progn (dictate--program) (dictate--model) (dictate--wav-name)))
+         (finish (lambda (result)
+                   (ignore-errors (delete-file wav))
+                   (funcall callback result))))
+    (dictate--to-wav
+     ffmpeg file wav
+     (lambda (failure)
+       (if failure
+           (funcall finish (list :error failure))
+         (let ((dictate-language language)
+               (dictate-use-corrections clean)
+               (dictate-punctuation 'model))
+           (dictate--transcribe
+            wav
+            (lambda (text)
+              (funcall finish
+                       (if text
+                           (list :text (if clean
+                                           (dictate--apply-corrections
+                                            (dictate--remove-fillers text))
+                                         text))
+                         (list :error "nemo-speech couldn't transcribe it")))))))))
     nil))
 
 ;;;###autoload

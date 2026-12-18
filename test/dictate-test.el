@@ -2425,6 +2425,144 @@ otherwise writes two overlapping turns after -o, later one first."
       (should (stringp (plist-get (dictate-test--speakers wav) :error)))
       (should (equal (directory-files (dictate--audio-directory)) before)))))
 
+;;;; Recording and short phrases for other packages
+
+(defun dictate-test--duration (file)
+  "FILE's length in seconds, by ffprobe."
+  (string-to-number
+   (with-temp-buffer
+     (call-process "ffprobe" nil t nil "-v" "error" "-show_entries"
+                   "format=duration" "-of" "csv=p=0" file)
+     (buffer-string))))
+
+(defun dictate-test--phrase (file &rest options)
+  "Call `dictate-transcribe-phrase' on FILE with OPTIONS; return its result."
+  (let (result (calls 0))
+    (apply #'dictate-transcribe-phrase file
+           (lambda (r) (setq result r calls (1+ calls)))
+           options)
+    (should (dictate-test--wait (lambda () result) 20))
+    (accept-process-output nil 0.2)
+    (should (= calls 1))
+    result))
+
+(ert-deftest dictate-test-record ()
+  "A recording goes to a WAV only you can read, in the private folder."
+  (skip-unless (executable-find "ffmpeg"))
+  (dictate-test--with-setup "x"
+    (let ((recording (dictate-record)))
+      (should (process-live-p recording))
+      (sleep-for 1)
+      (let ((file (dictate-record-stop recording)))
+        (should-not (process-live-p recording))
+        (should (file-exists-p file))
+        (should (file-in-directory-p file (dictate--audio-directory)))
+        (should (= (file-modes file) #o600))
+        (should (< 0.5 (dictate-test--duration file) 2))
+        (delete-file file)))))
+
+(ert-deftest dictate-test-record-max-seconds ()
+  (skip-unless (executable-find "ffmpeg"))
+  (dictate-test--with-setup "x"
+    (let ((recording (dictate-record 0.5)))
+      (should (dictate-test--wait (lambda () (not (process-live-p recording))) 5))
+      (let ((file (dictate-record-stop recording)))
+        (should (< (dictate-test--duration file) 0.7))
+        (delete-file file)))))
+
+(ert-deftest dictate-test-record-fails ()
+  "When ffmpeg can't record, stopping gives nil and leaves no file."
+  (skip-unless (executable-find "ffmpeg"))
+  (dictate-test--with-setup "x"
+    (let* ((dictate-input-args '("-i" "/nonexistent/no.wav"))
+           (before (directory-files (dictate--audio-directory)))
+           (recording (dictate-record)))
+      (should (dictate-test--wait (lambda () (not (process-live-p recording))) 5))
+      (should-not (dictate-record-stop recording))
+      (should (equal (directory-files (dictate--audio-directory)) before)))))
+
+(ert-deftest dictate-test-record-starts-server ()
+  "Recording loads the model, so the phrase is quick to transcribe."
+  (skip-unless (executable-find "ffmpeg"))
+  (dictate-test--with-server "Hello."
+    (let* ((dictate-input-args '("-f" "lavfi" "-i" "anullsrc=r=16000:cl=mono"))
+           (recording (dictate-record)))
+      (should (memq (dictate--server-state) '(starting ready)))
+      (ignore-errors (delete-file (dictate-record-stop recording))))))
+
+(ert-deftest dictate-test-phrase-server ()
+  (skip-unless (executable-find "ffmpeg"))
+  (dictate-test--with-server "Jó napot."
+    (dictate-test--server-ready)
+    (let ((wav (dictate-test--wav dir)))
+      (should (equal (dictate-test--phrase wav :language "hu" :corrections nil)
+                     '(:text "Jó napot.")))
+      (should (equal (alist-get 'language (dictate-test--last-request dir)) "hu"))
+      ;; Your file is left alone.
+      (should (file-exists-p wav)))))
+
+(ert-deftest dictate-test-phrase-alone ()
+  "Without the server, nemo-speech runs for the phrase; any audio is read."
+  (skip-unless (executable-find "ffmpeg"))
+  (dictate-test--with-setup "Um, troponine."
+    (let* ((dictate-server nil)
+           (dictate-corrections '(("troponine" . "troponin")))
+           (mp3 (expand-file-name "p.mp3" dir))
+           (before (directory-files (dictate--audio-directory))))
+      (call-process "ffmpeg" nil nil nil "-v" "error" "-f" "lavfi" "-i"
+                    "sine=d=1" mp3)
+      (should (equal (dictate-test--phrase mp3 :corrections t) '(:text "Troponin.")))
+      ;; The copy it made to read is gone.
+      (should (equal (directory-files (dictate--audio-directory)) before)))))
+
+(ert-deftest dictate-test-phrase-as-heard ()
+  (skip-unless (executable-find "ffmpeg"))
+  (dictate-test--with-setup "Um, troponine."
+    (let ((dictate-server nil)
+          (dictate-corrections '(("troponine" . "troponin")))
+          (dictate-vocabulary '("x")))
+      (should (equal (dictate-test--phrase wav :corrections nil)
+                     '(:text "Um, troponine.")))
+      (should-not (string-match-p "--speech-context"
+                                  (car (dictate-test--calls dir)))))))
+
+(ert-deftest dictate-test-phrase-captures-settings ()
+  "Settings changed while it runs don't change the call."
+  (skip-unless (executable-find "ffmpeg"))
+  (dictate-test--with-setup "Jó napot."
+    (let ((dictate-server nil) (dictate-language "en") result)
+      (dictate-transcribe-phrase wav (lambda (r) (setq result r)) :language "hu")
+      (setq dictate-language "fr")
+      (should (dictate-test--wait (lambda () result) 20))
+      (should (string-match-p "--language hu" (car (dictate-test--calls dir)))))))
+
+(ert-deftest dictate-test-phrase-fails ()
+  (skip-unless (executable-find "ffmpeg"))
+  (dictate-test--with-setup "x"
+    (let ((dictate-server nil)
+          (dictate-program (expand-file-name "false" dir)))
+      (with-temp-file dictate-program (insert "#!/bin/sh\nexit 1\n"))
+      (set-file-modes dictate-program #o755)
+      (should (stringp (plist-get (dictate-test--phrase wav) :error))))
+    (should-error (dictate-transcribe-phrase "/nonexistent.wav" #'ignore)
+                  :type 'user-error)))
+
+(ert-deftest dictate-test-server-fallback-keeps-settings ()
+  "A phrase the server fails on goes to nemo-speech with the same settings."
+  (dictate-test--with-server "Hello."
+    (dictate-test--server-ready)
+    (let ((wav (dictate-test--wav dir)) (dictate-vocabulary '("x")) result)
+      (let ((dictate-use-corrections nil))
+        (dictate-server-stop)
+        ;; Ready, as far as it knows, but gone.
+        (setq dictate--server (dictate--server-create
+                               :process (start-process "sleeper" nil "sleep" "30")
+                               :config (dictate--server-wanted) :ready t))
+        (dictate--transcribe wav (lambda (text) (setq result text))))
+      (should (dictate-test--wait (lambda () result) 10))
+      (should-not (string-match-p "--speech-context"
+                                  (car (last (dictate-test--calls dir))))))))
+
 ;;;; Fixes from the review
 
 (ert-deftest dictate-test-missing-ffmpeg-counts-no-job ()

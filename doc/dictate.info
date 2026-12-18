@@ -746,6 +746,29 @@ when.  It calls you back with ‘(:turns TURNS)’, each turn a plist
 ‘(:start :end :speaker)’ in order of time (turns may overlap a little),
 or ‘(:error MESSAGE)’.  The model is ‘dictate-diarization-model’.
 
+   For something short you say, such as an answer in a language drill,
+‘dictate-record’ starts recording the microphone and returns the
+recording, and ‘dictate-record-stop’ stops it and returns the WAV file,
+or ‘nil’ when nothing was recorded.  The file is in a folder only you
+can read; delete it when you are done, and what is left goes when Emacs
+exits.  Recording also starts the speech server, so that
+‘dictate-transcribe-phrase’ is quick: it calls you back once with
+‘(:text STRING)’ or ‘(:error MESSAGE)’, and takes ‘:language’ and
+‘:corrections’ as ‘dictate-transcribe-words’ does.
+
+     (let ((recording (dictate-record)))
+       (read-key "Speak, then press a key")
+       (let ((wav (dictate-record-stop recording)))
+         (dictate-transcribe-phrase wav
+           (lambda (result)
+             (delete-file wav)
+             (message "%s" (or (plist-get result :text)
+                               (plist-get result :error))))
+           :language "hu" :corrections nil)))
+
+   ‘dictate-record’ stops by itself after ‘dictate-max-seconds’, or
+after the seconds you give it.
+
 
 File: dictate.info,  Node: Settings,  Next: Troubleshooting,  Prev: For other packages,  Up: Top
 
@@ -1104,6 +1127,8 @@ Concept Index
 * dictate-recent-phrases:                Replaying and retranscribing.
                                                                (line 15)
 * dictate-recent-phrases <1>:            Recording.            (line 27)
+* dictate-record:                        For other packages.   (line 44)
+* dictate-record-stop:                   For other packages.   (line 44)
 * dictate-replay:                        Replaying and retranscribing.
                                                                (line  6)
 * dictate-retranscribe:                  Replaying and retranscribing.
@@ -1129,6 +1154,7 @@ Concept Index
                                                                (line  6)
 * dictate-toggle-corrections:            Corrections.          (line 33)
 * dictate-transcribe-file:               Transcribing a file.  (line  6)
+* dictate-transcribe-phrase:             For other packages.   (line 44)
 * dictate-transcribe-words:              For other packages.   (line  6)
 * dictate-use-corrections:               Corrections.          (line 33)
 * dictate-use-corrections <1>:           Commands and corrections.
@@ -1172,6 +1198,7 @@ Concept Index
                                                                (line 15)
 * punctuation, spoken:                   Punctuation.          (line  6)
 * read-only buffer:                      Where the text goes.  (line 13)
+* recording, for other packages:         For other packages.   (line 44)
 * sound, after a command:                Commands that take what you say next.
                                                                (line 29)
 * spacing and capitals:                  Where the text goes.  (line 17)
@@ -1226,16 +1253,16 @@ Node: Transcribing a file25189
 Node: Transcribing a meeting26718
 Node: Your own steps28752
 Node: For other packages29376
-Node: Settings31379
-Node: Programs and model31722
-Node: Recording33022
-Node: Pauses and phrases34279
-Node: Text35345
-Node: Commands and corrections36090
-Node: Files and meetings37061
-Node: Troubleshooting37780
-Node: Key Index40262
-Node: Concept Index40682
+Node: Settings32513
+Node: Programs and model32856
+Node: Recording34156
+Node: Pauses and phrases35413
+Node: Text36479
+Node: Commands and corrections37224
+Node: Files and meetings38195
+Node: Troubleshooting38914
+Node: Key Index41396
+Node: Concept Index41816
 
 End Tag Table
 

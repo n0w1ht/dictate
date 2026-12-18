@@ -319,6 +319,26 @@ still come, with `:speakers-error` saying why.
 have: it calls you back with `(:turns ((:start 0.0 :end 7.4 :speaker 1)
 …))`, in order of time, or `(:error …)`.
 
+For something short you say, such as an answer in a language drill,
+`dictate-record` records the microphone and `dictate-transcribe-phrase`
+gives you the text, through the speech server, so it comes back in
+about a second:
+
+```elisp
+(let ((recording (dictate-record)))     ; the server starts too
+  (read-key "Speak, then press a key")
+  (let ((wav (dictate-record-stop recording)))   ; nil if nothing was recorded
+    (dictate-transcribe-phrase wav
+      (lambda (result)
+        (delete-file wav)
+        (message "%s" (or (plist-get result :text) (plist-get result :error))))
+      :language "hu" :corrections nil)))
+```
+
+The recording is a WAV in a folder only you can read; delete it when
+you're done (what's left goes when Emacs exits). `:language` and
+`:corrections` work as for `dictate-transcribe-words`.
+
 ## Voice commands
 
 Say a command on its own, with a short pause before and after it:
