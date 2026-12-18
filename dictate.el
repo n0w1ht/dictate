@@ -2976,6 +2976,62 @@ only while it runs, in a folder only you can read."
                                                              failure)))))))))))))
     nil))
 
+;;;###autoload
+(defun dictate-speakers (file callback)
+  "Tell who speaks when in FILE, in the background, and give CALLBACK the turns.
+FILE is any audio or video ffmpeg reads.  CALLBACK is called once with
+\(:turns TURNS), each turn a plist (:start SECONDS :end SECONDS :speaker
+N), N a number from 1, in order of time; turns may overlap a little.
+When it failed: (:error MESSAGE).  The model is
+`dictate-diarization-model'.  The audio is kept only while it runs, in
+a folder only you can read."
+  (setq file (expand-file-name file))
+  (unless (file-readable-p file)
+    (user-error "Dictate: cannot read %s" file))
+  (let* ((program (dictate--program))
+         (wav (dictate--wav-name))
+         (out (make-temp-file (expand-file-name "speakers-" (dictate--audio-directory))
+                              nil ".json"))
+         (command (append (list program "diarize" wav "--format" "json" "--force" "-o" out)
+                          (when dictate-diarization-model
+                            (list "--model" dictate-diarization-model))))
+         (finish
+          (lambda (result)
+            (ignore-errors (delete-file wav))
+            (ignore-errors (delete-file out))
+            (setq dictate--jobs (max 0 (1- dictate--jobs)))
+            (dictate--update-mode-line)
+            (funcall callback result)))
+         (read
+          (lambda ()
+            (condition-case err
+                (let* ((json-object-type 'alist)
+                       (json-array-type 'list)
+                       (json-key-type 'symbol)
+                       (turns (mapcar (lambda (turn)
+                                        (list :start (alist-get 'start turn)
+                                              :end (alist-get 'end turn)
+                                              :speaker (alist-get 'speaker turn)))
+                                      (alist-get 'segments (json-read-file out)))))
+                  (list :turns (sort turns (lambda (a b)
+                                             (< (plist-get a :start)
+                                                (plist-get b :start))))))
+              (error (list :error (format "cannot read nemo-speech's speakers: %s"
+                                          (error-message-string err))))))))
+    (cl-incf dictate--jobs)
+    (dictate--update-mode-line)
+    (dictate--to-wav file wav
+                     (lambda (failure)
+                       (if failure
+                           (funcall finish (list :error failure))
+                         (dictate--run "dictate-speakers" command
+                                       (lambda (failure)
+                                         (funcall finish
+                                                  (if failure
+                                                      (list :error failure)
+                                                    (funcall read))))))))
+    nil))
+
 ;;;; Typing in other programs
 
 ;; `dictate-desktop' types into the program in front through an IBus

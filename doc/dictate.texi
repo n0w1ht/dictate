@@ -864,6 +864,14 @@ result has @code{:speakers-error}.  When it failed, the result is
 and the audio is kept only while it runs, in a folder only you can
 read.
 
+@findex dictate-speakers
+@cindex speakers, for other packages
+For words you already have, @code{dictate-speakers} says only who
+speaks when.  It calls you back with @code{(:turns @var{turns})}, each
+turn a plist @code{(:start :end :speaker)} in order of time (turns may
+overlap a little), or @code{(:error @var{message})}.  The model is
+@code{dictate-diarization-model}.
+
 @node Settings
 @chapter Settings
 

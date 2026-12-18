@@ -741,6 +741,11 @@ the result is ‘(:error MESSAGE)’.  Your settings are read when you call
 it, and the audio is kept only while it runs, in a folder only you can
 read.
 
+   For words you already have, ‘dictate-speakers’ says only who speaks
+when.  It calls you back with ‘(:turns TURNS)’, each turn a plist
+‘(:start :end :speaker)’ in order of time (turns may overlap a little),
+or ‘(:error MESSAGE)’.  The model is ‘dictate-diarization-model’.
+
 
 File: dictate.info,  Node: Settings,  Next: Troubleshooting,  Prev: For other packages,  Up: Top
 
@@ -1114,6 +1119,7 @@ Concept Index
 * dictate-server-stop:                   Installing.           (line 51)
 * dictate-smart-spacing:                 Where the text goes.  (line 17)
 * dictate-smart-spacing <1>:             Text.                 (line 14)
+* dictate-speakers:                      For other packages.   (line 39)
 * dictate-stop-dictating:                Built-in commands.    (line 28)
 * dictate-stop-timeout:                  Recording.            (line 20)
 * dictate-switch-language:               Several languages.    (line  6)
@@ -1169,6 +1175,7 @@ Concept Index
 * sound, after a command:                Commands that take what you say next.
                                                                (line 29)
 * spacing and capitals:                  Where the text goes.  (line 17)
+* speakers, for other packages:          For other packages.   (line 39)
 * speakers, who spoke:                   Transcribing a meeting.
                                                                (line 18)
 * speech server:                         Installing.           (line 51)
@@ -1219,16 +1226,16 @@ Node: Transcribing a file25189
 Node: Transcribing a meeting26718
 Node: Your own steps28752
 Node: For other packages29376
-Node: Settings31083
-Node: Programs and model31426
-Node: Recording32726
-Node: Pauses and phrases33983
-Node: Text35049
-Node: Commands and corrections35794
-Node: Files and meetings36765
-Node: Troubleshooting37484
-Node: Key Index39966
-Node: Concept Index40386
+Node: Settings31379
+Node: Programs and model31722
+Node: Recording33022
+Node: Pauses and phrases34279
+Node: Text35345
+Node: Commands and corrections36090
+Node: Files and meetings37061
+Node: Troubleshooting37780
+Node: Key Index40262
+Node: Concept Index40682
 
 End Tag Table
 

@@ -2363,5 +2363,67 @@ writes two words after -o, the second \"troponine.\"."
 (ert-deftest dictate-test-timed-words-missing-file ()
   (should-error (dictate-transcribe-words "/nonexistent.wav" #'ignore) :type 'user-error))
 
+(defmacro dictate-test--with-diarizer (&rest body)
+  "Run BODY with `dir', `wav' and a fake nemo-speech that diarizes.
+It logs its arguments to DIR/args, exits 1 when DIR/FAIL exists, and
+otherwise writes two overlapping turns after -o, later one first."
+  (declare (indent 0))
+  `(let* ((dir (make-temp-file "dictate-speakers" t))
+          (dictate-program (expand-file-name "nemo-speech" dir))
+          (dictate-diarization-model nil)
+          (dictate--jobs 0)
+          (wav (expand-file-name "talk.wav" dir)))
+     (unwind-protect
+         (progn
+           (with-temp-file dictate-program
+             (insert "#!/bin/sh\n"
+                     "cd " (shell-quote-argument dir) "\n"
+                     "echo \"$*\" > args\n"
+                     "[ -e FAIL ] && exit 1\n"
+                     ;; Like nemo-speech: an existing output needs --force.
+                     "case \"$*\" in *--force*) force=1 ;; esac\n"
+                     "while [ \"$1\" != -o ]; do shift; done\n"
+                     "[ -e \"$2\" ] && [ -z \"$force\" ] && exit 1\n"
+                     "echo '{\"file\": \"x\", \"segments\": ["
+                     "{\"start\": 7.141, \"end\": 12.589, \"speaker\": 2}, "
+                     "{\"start\": 0.0, \"end\": 7.359, \"speaker\": 1}]}' > \"$2\"\n"))
+           (set-file-modes dictate-program #o755)
+           (call-process "ffmpeg" nil nil nil "-v" "error" "-f" "lavfi" "-i"
+                         "sine=d=2" wav)
+           ,@body)
+       (delete-directory dir t))))
+
+(defun dictate-test--speakers (file)
+  "Call `dictate-speakers' on FILE; return its result."
+  (let (result (calls 0))
+    (dictate-speakers file (lambda (r) (setq result r calls (1+ calls))))
+    (should (dictate-test--wait (lambda () result) 20))
+    (accept-process-output nil 0.2)
+    (should (= calls 1))
+    result))
+
+(ert-deftest dictate-test-speakers ()
+  (skip-unless (executable-find "ffmpeg"))
+  (dictate-test--with-diarizer
+    (should (equal (plist-get (dictate-test--speakers wav) :turns)
+                   '((:start 0.0 :end 7.359 :speaker 1)
+                     (:start 7.141 :end 12.589 :speaker 2))))
+    (let ((args (dictate-test--args dir)))
+      (should (string-prefix-p "diarize " args))
+      (should (string-match-p "--format json" args))
+      (should-not (string-match-p "--model" args)))
+    (let ((dictate-diarization-model "m.gguf"))
+      (dictate-test--speakers wav)
+      (should (string-match-p "--model m.gguf" (dictate-test--args dir))))))
+
+(ert-deftest dictate-test-speakers-failure ()
+  "A failure is reported once, and leaves no audio behind."
+  (skip-unless (executable-find "ffmpeg"))
+  (dictate-test--with-diarizer
+    (let ((before (directory-files (dictate--audio-directory))))
+      (write-region "" nil (expand-file-name "FAIL" dir))
+      (should (stringp (plist-get (dictate-test--speakers wav) :error)))
+      (should (equal (directory-files (dictate--audio-directory)) before)))))
+
 (provide 'dictate-test)
 ;;; dictate-test.el ends here

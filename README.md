@@ -315,6 +315,10 @@ the background and calls you back once:
 `dictate-use-corrections`. If speakers can't be told apart, the words
 still come, with `:speakers-error` saying why.
 
+`dictate-speakers` says only who speaks when, for words you already
+have: it calls you back with `(:turns ((:start 0.0 :end 7.4 :speaker 1)
+…))`, in order of time, or `(:error …)`.
+
 ## Voice commands
 
 Say a command on its own, with a short pause before and after it:
