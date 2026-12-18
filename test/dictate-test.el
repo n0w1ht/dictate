@@ -2425,5 +2425,44 @@ otherwise writes two overlapping turns after -o, later one first."
       (should (stringp (plist-get (dictate-test--speakers wav) :error)))
       (should (equal (directory-files (dictate--audio-directory)) before)))))
 
+;;;; Fixes from the review
+
+(ert-deftest dictate-test-missing-ffmpeg-counts-no-job ()
+  "Without ffmpeg, nothing is left behind and no job stays counted."
+  (dictate-test--with-words
+    (let ((dictate-ffmpeg-program "/nonexistent/ffmpeg")
+          (before (directory-files (dictate--audio-directory))))
+      (should-error (dictate-transcribe-words wav #'ignore))
+      (should-error (dictate-speakers wav #'ignore))
+      (should-error (dictate-transcribe-file wav "text"))
+      (should (= dictate--jobs 0))
+      (should (equal (directory-files (dictate--audio-directory)) before)))))
+
+(defun dictate-test--clean (&rest texts)
+  "The words of TEXTS after `dictate--clean-words', as one string."
+  (let ((time 0) words)
+    (dolist (text texts)
+      (push (dictate-test--w text time (+ time 0.5)) words)
+      (setq time (+ time 0.5)))
+    (mapconcat (lambda (w) (plist-get w :word))
+               (dictate--clean-words (nreverse words)) " ")))
+
+(ert-deftest dictate-test-clean-words-filler-keeps-full-stop ()
+  "A filler that ends a sentence leaves its full stop behind."
+  (let ((dictate-corrections nil) (dictate-filler-words '("uh")))
+    (should (equal (dictate-test--clean "The" "pain" "is" "sharp," "uh." "Then" "it")
+                   "The pain is sharp. Then it"))))
+
+(ert-deftest dictate-test-clean-words-filler-commas ()
+  "A filler goes with the commas around it, as in dictation."
+  (let ((dictate-corrections nil) (dictate-filler-words '("uh")))
+    (should (equal (dictate-test--clean "The" "pain" "is," "uh," "sharp.")
+                   "The pain is sharp."))))
+
+(ert-deftest dictate-test-clean-words-empty-correction ()
+  "A correction of nothing is skipped, not looped on."
+  (let ((dictate-corrections '(("" . "x") ("  " . "y"))) (dictate-filler-words nil))
+    (should (equal (dictate-test--clean "a" "b") "a b"))))
+
 (provide 'dictate-test)
 ;;; dictate-test.el ends here

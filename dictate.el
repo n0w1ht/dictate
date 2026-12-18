@@ -2711,7 +2711,8 @@ the format and where to write the transcript."
   (unless (file-readable-p file)
     (user-error "Dictate: cannot read %s" file))
   (setq output (expand-file-name (or output (dictate--transcript-file file format))))
-  (let* ((program (dictate--program))
+  (let* ((ffmpeg (dictate--ffmpeg))
+         (program (dictate--program))
          (name (file-name-nondirectory file))
          (wav (progn (dictate--model) (dictate--wav-name)))
          ;; A whole recording is punctuated by the model: nobody said "period".
@@ -2740,7 +2741,7 @@ the format and where to write the transcript."
     (cl-incf dictate--jobs)
     (dictate--update-mode-line)
     (message "Dictate: transcribing %s…" name)
-    (dictate--to-wav file wav
+    (dictate--to-wav ffmpeg file wav
                      (lambda (failure)
                        (if failure
                            (funcall done failure)
@@ -2752,12 +2753,12 @@ the format and where to write the transcript."
   ;; make-temp-file makes it readable by its owner only.
   (make-temp-file (expand-file-name "file-" (dictate--audio-directory)) nil ".wav"))
 
-(defun dictate--to-wav (file wav callback)
-  "Convert FILE, audio or video, to WAV in the background.
+(defun dictate--to-wav (ffmpeg file wav callback)
+  "Convert FILE, audio or video, to WAV in the background with FFMPEG.
 nemo-speech reads only WAV: 16 kHz mono, like the microphone.  CALLBACK
 gets nil when it worked, or else what went wrong."
   (dictate--run "dictate-convert"
-                (list (dictate--ffmpeg) "-hide_banner" "-loglevel" "error" "-nostdin" "-y"
+                (list ffmpeg "-hide_banner" "-loglevel" "error" "-nostdin" "-y"
                       "-i" file "-vn" "-ac" "1" "-ar" "16000" wav)
                 (lambda (failure)
                   (funcall callback (and failure (concat "ffmpeg: " failure))))))
@@ -2794,16 +2795,24 @@ exactly at END."
     (concat (upcase (substring word 0 1)) (substring word 1))))
 
 (defun dictate--remove-filler-words (words)
-  "WORDS without `dictate-filler-words'.
-The word after a filler that had a capital gets one."
+  "WORDS without `dictate-filler-words', and the commas around them.
+A full stop on a filler goes to the word before it; the word after a
+filler that had a capital gets one."
   (let (result capital)
     (dolist (w words)
       (let ((text (plist-get w :word)))
         (if (member (downcase (replace-regexp-in-string "[[:punct:]]" "" text))
                     dictate-filler-words)
-            (setq capital (or capital
-                              (let ((case-fold-search nil))
-                                (string-match-p "\\`[[:upper:]]" text))))
+            (progn
+              (setq capital (or capital
+                                (let ((case-fold-search nil))
+                                  (string-match-p "\\`[[:upper:]]" text))))
+              (when result
+                (let ((before (replace-regexp-in-string
+                               ",\\'" "" (plist-get (car result) :word))))
+                  (when (string-match "[.?!…]+\\'" text)
+                    (setq before (concat before (match-string 0 text))))
+                  (setcar result (plist-put (car result) :word before)))))
           (when capital
             (setq w (plist-put w :word (dictate--capitalize-first text))
                   capital nil))
@@ -2877,7 +2886,9 @@ punctuation joins it to the word before.  WORDS is left as it was."
     (dolist (c (cond ((eq corrections 'none) nil)
                      (corrections)
                      (t (append dictate-corrections (dictate--learned-corrections)))))
-      (setq words (dictate--correct-words words (car c) (cdr c))))
+      ;; A correction of nothing would match everywhere.
+      (when (split-string (car c))
+        (setq words (dictate--correct-words words (car c) (cdr c)))))
     words))
 
 ;;;###autoload
@@ -2903,7 +2914,8 @@ only while it runs, in a folder only you can read."
   (setq file (expand-file-name file))
   (unless (file-readable-p file)
     (user-error "Dictate: cannot read %s" file))
-  (let* ((program (dictate--program))
+  (let* ((ffmpeg (dictate--ffmpeg))
+         (program (dictate--program))
          (language (let ((l (plist-get options :language)))
                      (cond ((memq l '(auto nil)) (if (eq l 'auto) nil dictate-language))
                            ((equal l "auto") nil)
@@ -2954,7 +2966,7 @@ only while it runs, in a folder only you can read."
     (cl-incf dictate--jobs)
     (dictate--update-mode-line)
     (dictate--to-wav
-     file wav
+     ffmpeg file wav
      (lambda (failure)
        (if failure
            (funcall finish (list :error failure))
@@ -2988,7 +3000,8 @@ a folder only you can read."
   (setq file (expand-file-name file))
   (unless (file-readable-p file)
     (user-error "Dictate: cannot read %s" file))
-  (let* ((program (dictate--program))
+  (let* ((ffmpeg (dictate--ffmpeg))
+         (program (dictate--program))
          (wav (dictate--wav-name))
          (out (make-temp-file (expand-file-name "speakers-" (dictate--audio-directory))
                               nil ".json"))
@@ -3020,7 +3033,7 @@ a folder only you can read."
                                           (error-message-string err))))))))
     (cl-incf dictate--jobs)
     (dictate--update-mode-line)
-    (dictate--to-wav file wav
+    (dictate--to-wav ffmpeg file wav
                      (lambda (failure)
                        (if failure
                            (funcall finish (list :error failure))
