@@ -2752,6 +2752,121 @@ the format and where to write the transcript."
                       (dictate--run "dictate-transcribe-file"
                                     (cons program arguments) done))))))
 
+;;;; Timed words
+
+;; For other packages: the words of a recording, each with its time and
+;; its speaker.  Corrections and fillers are text rules; here they are
+;; made on the words, and a word they change keeps its place in time.
+
+(defun dictate--spread (texts start end)
+  "Share START..END among TEXTS in proportion to their length.
+Return a list of (START . END), one for each of TEXTS; the last ends
+exactly at END."
+  (let* ((sizes (mapcar (lambda (text) (max 1 (length text))) texts))
+         (total (apply #'+ sizes))
+         (time start)
+         (result nil))
+    (dolist (size sizes)
+      (let ((next (+ time (* (- end start) (/ (float size) total)))))
+        (push (cons time next) result)
+        (setq time next)))
+    (when result (setcdr (car result) end))
+    (nreverse result)))
+
+(defun dictate--timed-word (word start end speaker)
+  "A timed WORD from START to END, said by SPEAKER (or nil)."
+  (append (list :word word :start start :end end)
+          (and speaker (list :speaker speaker))))
+
+(defun dictate--capitalize-first (word)
+  "WORD with its first letter a capital."
+  (if (string-empty-p word) word
+    (concat (upcase (substring word 0 1)) (substring word 1))))
+
+(defun dictate--remove-filler-words (words)
+  "WORDS without `dictate-filler-words'.
+The word after a filler that had a capital gets one."
+  (let (result capital)
+    (dolist (w words)
+      (let ((text (plist-get w :word)))
+        (if (member (downcase (replace-regexp-in-string "[[:punct:]]" "" text))
+                    dictate-filler-words)
+            (setq capital (or capital
+                              (let ((case-fold-search nil))
+                                (string-match-p "\\`[[:upper:]]" text))))
+          (when capital
+            (setq w (plist-put w :word (dictate--capitalize-first text))
+                  capital nil))
+          (push w result))))
+    (nreverse result)))
+
+(defun dictate--correct-words (words heard meant)
+  "WORDS with every HEARD corrected to MEANT; see `dictate--clean-words'."
+  (let ((regexp (dictate--correction-regexp heard))
+        (case-fold-search t)
+        (pos 0))
+    (catch 'done
+      (while t
+        (let* ((texts (mapcar (lambda (w) (plist-get w :word)) words))
+               (text (string-join texts " "))
+               (starts (let ((at 0) list)
+                         (dolist (x texts) (push at list) (setq at (+ at 1 (length x))))
+                         (vconcat (nreverse list)))))
+          (unless (string-match regexp text pos) (throw 'done words))
+          (let* ((beg (match-beginning 0))
+                 (end (match-end 0))
+                 (found (match-string 0 text))
+                 (i (let ((k 0))
+                      (while (and (< (1+ k) (length starts)) (<= (aref starts (1+ k)) beg))
+                        (setq k (1+ k)))
+                      k))
+                 (j (let ((k i))
+                      (while (and (< (1+ k) (length starts)) (< (aref starts (1+ k)) end))
+                        (setq k (1+ k)))
+                      k))
+                 (first (nth i words))
+                 (last (nth j words))
+                 (new (concat (substring (plist-get first :word) 0 (- beg (aref starts i)))
+                              (dictate--match-case found meant)
+                              (substring (plist-get last :word) (- end (aref starts j)))))
+                 (parts (split-string new))
+                 (before (seq-take words i))
+                 (after (nthcdr (1+ j) words)))
+            (cond
+             ((null parts)
+              (setq words (append before after)
+                    pos (aref starts i)))
+             ((string-match-p "\\`[[:punct:]]+\\'" new)
+              (when before
+                (let ((prev (car (last before))))
+                  (setf (car (last before))
+                        (plist-put (copy-sequence prev) :word
+                                   (concat (plist-get prev :word) new)))))
+              (setq words (append before after)
+                    pos (+ (aref starts i) (if before (length new) 0))))
+             (t
+              (setq words
+                    (append before
+                            (cl-mapcar (lambda (part time)
+                                         (dictate--timed-word part (car time) (cdr time)
+                                                              (plist-get first :speaker)))
+                                       parts
+                                       (dictate--spread parts (plist-get first :start)
+                                                        (plist-get last :end)))
+                            after)
+                    pos (+ (aref starts i) (length (string-join parts " "))))))))))))
+
+(defun dictate--clean-words (words)
+  "WORDS, timed-word plists, without fillers and corrected.
+A correction that matches a run of words replaces it with the words it
+writes, sharing the run's time; one that writes nothing drops the run;
+one that writes only punctuation joins it to the word before.  WORDS
+is left as it was."
+  (let ((words (dictate--remove-filler-words (mapcar #'copy-sequence words))))
+    (dolist (c (append dictate-corrections (dictate--learned-corrections)))
+      (setq words (dictate--correct-words words (car c) (cdr c))))
+    words))
+
 ;;;; Typing in other programs
 
 ;; `dictate-desktop' types into the program in front through an IBus

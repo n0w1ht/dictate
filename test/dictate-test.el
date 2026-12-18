@@ -2171,5 +2171,71 @@ DIR/args, and `video', a two-second file to transcribe."
                                   (insert-file-contents (expand-file-name "diarize" dir))
                                   (buffer-string))))))))
 
+;;;; Timed words
+
+(defun dictate-test--w (word start end &optional speaker)
+  "A timed word."
+  (append (list :word word :start start :end end)
+          (and speaker (list :speaker speaker))))
+
+(ert-deftest dictate-test-clean-words-one-for-one ()
+  (let ((dictate-corrections '(("troponine" . "troponin"))) (dictate-filler-words nil))
+    (should (equal (dictate--clean-words (list (dictate-test--w "Troponine," 1.0 1.5 2)))
+                   (list (dictate-test--w "Troponin," 1.0 1.5 2))))))
+
+(ert-deftest dictate-test-clean-words-two-into-one ()
+  (let ((dictate-corrections '(("pulmo nary" . "pulmonary"))) (dictate-filler-words nil))
+    (should (equal (dictate--clean-words (list (dictate-test--w "pulmo" 0.0 0.4)
+                                               (dictate-test--w "nary." 0.4 0.9)))
+                   (list (dictate-test--w "pulmonary." 0.0 0.9))))))
+
+(ert-deftest dictate-test-clean-words-one-into-two ()
+  (let ((dictate-corrections '(("multis" . "múlt is"))) (dictate-filler-words nil))
+    (let ((out (dictate--clean-words (list (dictate-test--w "multis" 0.0 1.1 1)))))
+      (should (equal (mapcar (lambda (w) (plist-get w :word)) out) '("múlt" "is")))
+      (should (= (plist-get (car out) :start) 0.0))
+      (should (= (plist-get (cadr out) :end) 1.1))
+      (should (equal (mapcar (lambda (w) (plist-get w :speaker)) out) '(1 1))))))
+
+(ert-deftest dictate-test-clean-words-to-nothing ()
+  (let ((dictate-corrections '(("erm" . ""))) (dictate-filler-words nil))
+    (should (equal (mapcar (lambda (w) (plist-get w :word))
+                           (dictate--clean-words (list (dictate-test--w "a" 0 1)
+                                                       (dictate-test--w "erm" 1 2)
+                                                       (dictate-test--w "b" 2 3))))
+                   '("a" "b")))))
+
+(ert-deftest dictate-test-clean-words-to-comma ()
+  (let ((dictate-corrections '(("kama" . ","))) (dictate-filler-words nil))
+    (should (equal (dictate--clean-words (list (dictate-test--w "yes" 0 1)
+                                               (dictate-test--w "kama" 1 2)
+                                               (dictate-test--w "no" 2 3)))
+                   (list (dictate-test--w "yes," 0 1) (dictate-test--w "no" 2 3))))
+    (should (equal (mapcar (lambda (w) (plist-get w :word))
+                           (dictate--clean-words (list (dictate-test--w "kama" 0 1)
+                                                       (dictate-test--w "no" 1 2))))
+                   '("no")))))
+
+(ert-deftest dictate-test-clean-words-filler ()
+  (let ((dictate-corrections nil) (dictate-filler-words '("um")))
+    (should (equal (mapcar (lambda (w) (plist-get w :word))
+                           (dictate--clean-words (list (dictate-test--w "Um," 0 1)
+                                                       (dictate-test--w "the" 1 2)
+                                                       (dictate-test--w "end." 2 3))))
+                   '("The" "end.")))))
+
+(ert-deftest dictate-test-clean-words-command-word ()
+  "A correction to a spoken command is written as words."
+  (let ((dictate-corrections '(("neoline" . "new line"))) (dictate-filler-words nil))
+    (should (equal (mapcar (lambda (w) (plist-get w :word))
+                           (dictate--clean-words (list (dictate-test--w "Neoline" 0 1))))
+                   '("New" "line")))))
+
+(ert-deftest dictate-test-clean-words-leaves-argument ()
+  (let* ((dictate-corrections '(("a" . "b"))) (dictate-filler-words nil)
+         (words (list (dictate-test--w "a" 0 1))))
+    (dictate--clean-words words)
+    (should (equal words (list (dictate-test--w "a" 0 1))))))
+
 (provide 'dictate-test)
 ;;; dictate-test.el ends here
