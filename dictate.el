@@ -23,6 +23,7 @@
 ;; After dictating:
 ;;
 ;;   M-x dictate-correct          fix a misheard word here and from now on
+;;   M-x dictate-toggle-corrections  turn corrections, fillers and vocabulary off or on
 ;;   M-x dictate-replay           hear the phrase at point again
 ;;   M-x dictate-retranscribe     transcribe the phrase at point again
 ;;   M-x dictate-switch-language  dictate the next phrases in another language
@@ -391,6 +392,15 @@ capitals, or follows those of HEARD when it has none.  Corrections
 made with \\[dictate-correct] are kept in `dictate-corrections-file'
 and apply as well."
   :type '(alist :key-type (string :tag "Heard") :value-type (string :tag "Meant")))
+
+(defcustom dictate-use-corrections t
+  "Whether dictate cleans up what it hears.
+When non-nil, `dictate-corrections' and the corrections you taught it
+are made, `dictate-filler-words' are left out, and the recognizer
+favours `dictate-vocabulary' and what your corrections write.  When
+nil, none of this: you get exactly what the model heard.  Toggle it
+with \\[dictate-toggle-corrections]."
+  :type 'boolean)
 
 (defcustom dictate-corrections-file
   (expand-file-name "corrections.eld" (locate-user-emacs-file "dictate/"))
@@ -1016,16 +1026,23 @@ each time it rises."
     (let ((coding-system-for-write 'no-conversion))
       (write-region nil nil wav nil 'silent))))
 
+(defun dictate--clean-up-p ()
+  "Return non-nil when corrections, fillers and vocabulary apply.
+See `dictate-use-corrections'."
+  dictate-use-corrections)
+
 (defun dictate--vocabulary ()
   "Return the phrases the recognizer should favour.
 They are `dictate-vocabulary' and, with
-`dictate-vocabulary-from-corrections', what the corrections write."
-  (delete-dups
+`dictate-vocabulary-from-corrections', what the corrections write;
+none when `dictate-use-corrections' is off."
+  (when (dictate--clean-up-p)
+   (delete-dups
    (append dictate-vocabulary
            (when dictate-vocabulary-from-corrections
              (seq-filter (lambda (meant) (string-match-p "[[:alpha:]]" meant))
                          (mapcar #'cdr (append dictate-corrections
-                                               (dictate--learned-corrections))))))))
+                                               (dictate--learned-corrections)))))))))
 
 (defun dictate--enqueue (session data &optional gap)
   "Save DATA as a WAV file and queue it for transcription in SESSION.
@@ -1634,10 +1651,12 @@ At the start of a sentence, the word after a filler takes its capital."
 
 (defun dictate--process-text (text)
   "Return TEXT without fillers, corrected, and passed through
-`dictate-text-functions'.  Return nil when TEXT is nil or a function
-drops it."
+`dictate-text-functions'.  Fillers and corrections are left alone when
+`dictate-use-corrections' is off.  Return nil when TEXT is nil or a
+function drops it."
   (when text
-    (setq text (dictate--apply-corrections (dictate--remove-fillers text)))
+    (when (dictate--clean-up-p)
+      (setq text (dictate--apply-corrections (dictate--remove-fillers text))))
     (let ((functions dictate-text-functions))
       (while (and functions text (not (string-empty-p text)))
         (setq text (funcall (pop functions) text))))
@@ -2543,10 +2562,20 @@ MEANT may be empty, to drop a word such as \"um\"."
                                  (dictate--learned-corrections))))
     (dictate--write-corrections (append corrections (list (cons heard meant)))))
   (let ((added (dictate--add-to-dictionary meant)))
-    (message "Dictate: \"%s\" will be written \"%s\" from now on%s" heard meant
+    (message "Dictate: \"%s\" will be written \"%s\" from now on%s%s" heard meant
              (if added
                  (format "; added %s to the dictionary" (string-join added ", "))
-               ""))))
+               "")
+             (if (dictate--clean-up-p) "" "; corrections are off"))))
+
+;;;###autoload
+(defun dictate-toggle-corrections ()
+  "Turn corrections, filler words and vocabulary off, or back on.
+Off, you get exactly what the model heard; see
+`dictate-use-corrections'.  It lasts until Emacs exits."
+  (interactive)
+  (setq dictate-use-corrections (not dictate-use-corrections))
+  (message "Dictate: corrections %s" (if dictate-use-corrections "on" "off")))
 
 ;;;###autoload
 (defun dictate-switch-language (&optional language)
@@ -2582,9 +2611,11 @@ a spoken command: (\"switch language\" dictate-switch-language)."
 
 (defun dictate--correct-transcript (file)
   "Make the corrections in the transcript FILE, and leave out fillers.
-Subtitle numbers and times are left alone."
-  (when (or dictate-filler-words
-            dictate-corrections (dictate--learned-corrections))
+Subtitle numbers and times are left alone.  Nothing is changed when
+`dictate-use-corrections' is off."
+  (when (and (dictate--clean-up-p)
+             (or dictate-filler-words
+                 dictate-corrections (dictate--learned-corrections)))
     (with-temp-buffer
       (let ((coding-system-for-read 'utf-8)
             (coding-system-for-write 'utf-8))

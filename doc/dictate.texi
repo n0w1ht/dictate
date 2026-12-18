@@ -609,6 +609,17 @@ Correct a misheard mark to the command's words (@code{("kama"
 . "comma")}), not to the mark itself, so that it is placed and spaced
 like a spoken mark.
 
+@findex dictate-toggle-corrections
+@vindex dictate-use-corrections
+@cindex corrections, turning off
+@kbd{M-x dictate-toggle-corrections} turns corrections off, and on
+again.  Off, nothing is cleaned up: no corrections are made, filler
+words are kept, and the recognizer favours no vocabulary
+(@pxref{Vocabulary}); you get exactly what the model heard.  It lasts
+until Emacs exits; set @code{dictate-use-corrections} to @code{nil} to
+start with it off.  @code{dictate-correct} still learns while they are
+off.
+
 @node Replaying and retranscribing
 @section Replaying and retranscribing
 
@@ -928,6 +939,9 @@ Functions run with the start and end of each typed phrase.
 @section Commands and corrections
 
 @vtable @code
+@item dictate-use-corrections
+Make corrections, leave out fillers and favour your vocabulary,
+@code{t}; @code{nil} gives exactly what the model heard.
 @item dictate-commands
 The voice commands.
 @item dictate-command-feedback

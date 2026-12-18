@@ -129,6 +129,7 @@ without punctuation, and only the marks you say are typed.
 | `M-x dictate-replay` | hear the phrase at point again (or the last one); run it again to stop |
 | `M-x dictate-retranscribe` | transcribe the phrase at point again and replace its text, e.g. after adding a word to `dictate-vocabulary`; with `C-u`, say which language it was in |
 | `M-x dictate-switch-language` | dictate the next phrases in the next language of `dictate-languages`; with `C-u`, pick any |
+| `M-x dictate-toggle-corrections` | turn corrections, filler words and vocabulary off, to get exactly what the model heard; again to turn them back on |
 
 Filler words ("um", "uh", "erm", "hmm") are left out, with the commas
 around them: "The pain is, uh, sharp" is typed "The pain is sharp".
@@ -156,6 +157,10 @@ abbreviations to `dictate-vocabulary`:
 
 What your corrections write is favoured too, so a word you corrected
 once is heard right more often (`dictate-vocabulary-from-corrections`).
+
+`M-x dictate-toggle-corrections` turns all of this off, and on again:
+no corrections, fillers kept, no vocabulary. Set
+`dictate-use-corrections` to nil to start with it off.
 
 `dictate-correct` also adds the words of a correction to your spell
 checker's personal dictionary, so they are not marked as misspelt: by
@@ -378,6 +383,7 @@ not to be taken for speech.
 | `dictate-sentence-pause` | 1.5 | seconds of pause that end a sentence; shorter pauses join phrases; nil never joins |
 | `dictate-vocabulary` | nil | words the recognizer should favour |
 | `dictate-corrections` | nil | (HEARD . MEANT) pairs fixed in every phrase, besides those learnt by `dictate-correct` |
+| `dictate-use-corrections` | t | make corrections, leave out fillers and favour your vocabulary; nil gives exactly what the model heard (`dictate-toggle-corrections`) |
 | `dictate-corrections-file` | `.emacs.d/dictate/corrections.eld` | where `dictate-correct` keeps what it learns |
 | `dictate-vocabulary-from-corrections` | t | the recognizer also favours what corrections write |
 | `dictate-dictionary` | `ispell` | where `dictate-correct` adds corrected words: ispell's personal dictionary, a word list file, or nil |

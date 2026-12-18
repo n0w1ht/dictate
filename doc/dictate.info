@@ -525,6 +525,13 @@ Correct a misheard mark to the command's words (‘("kama" . "comma")’),
 not to the mark itself, so that it is placed and spaced like a spoken
 mark.
 
+   ‘M-x dictate-toggle-corrections’ turns corrections off, and on again.
+Off, nothing is cleaned up: no corrections are made, filler words are
+kept, and the recognizer favours no vocabulary (*note Vocabulary::); you
+get exactly what the model heard.  It lasts until Emacs exits; set
+‘dictate-use-corrections’ to ‘nil’ to start with it off.
+‘dictate-correct’ still learns while they are off.
+
 
 File: dictate.info,  Node: Replaying and retranscribing,  Next: Vocabulary,  Prev: Corrections,  Up: Fixing what it gets wrong
 
@@ -824,6 +831,9 @@ File: dictate.info,  Node: Commands and corrections,  Next: Files and meetings, 
 12.5 Commands and corrections
 =============================
 
+‘dictate-use-corrections’
+     Make corrections, leave out fillers and favour your vocabulary,
+     ‘t’; ‘nil’ gives exactly what the model heard.
 ‘dictate-commands’
      The voice commands.
 ‘dictate-command-feedback’
@@ -945,6 +955,7 @@ Concept Index
                                                                (line  6)
 * checkboxes:                            Headings and lists.   (line  6)
 * corrections:                           Corrections.          (line 13)
+* corrections, turning off:              Corrections.          (line 33)
 * desktop, dictating anywhere:           Other programs.       (line  6)
 * diarization:                           Transcribing a meeting.
                                                                (line 18)
@@ -957,23 +968,23 @@ Concept Index
 * dictate-command-feedback:              Commands that take what you say next.
                                                                (line 29)
 * dictate-command-feedback <1>:          Commands and corrections.
-                                                               (line  8)
+                                                               (line 11)
 * dictate-commands:                      Adding your own.      (line  6)
 * dictate-commands <1>:                  Commands and corrections.
-                                                               (line  6)
+                                                               (line  9)
 * dictate-correct:                       Corrections.          (line 13)
 * dictate-corrections:                   Corrections.          (line 13)
 * dictate-corrections <1>:               Commands and corrections.
-                                                               (line 11)
+                                                               (line 14)
 * dictate-corrections-file:              Corrections.          (line 13)
 * dictate-corrections-file <1>:          Commands and corrections.
-                                                               (line 13)
+                                                               (line 16)
 * dictate-delete-last:                   Built-in commands.    (line 28)
 * dictate-desktop:                       Other programs.       (line  6)
 * dictate-device:                        Programs and model.   (line 14)
 * dictate-dictionary:                    Spell checking.       (line  6)
 * dictate-dictionary <1>:                Commands and corrections.
-                                                               (line 19)
+                                                               (line 22)
 * dictate-directory:                     Recording.            (line 25)
 * dictate-extra-args:                    Programs and model.   (line 17)
 * dictate-ffmpeg-program:                Recording.            (line  6)
@@ -1057,13 +1068,17 @@ Concept Index
 * dictate-text-functions <1>:            Text.                 (line 16)
 * dictate-toggle:                        Starting and stopping.
                                                                (line  6)
+* dictate-toggle-corrections:            Corrections.          (line 33)
 * dictate-transcribe-file:               Transcribing a file.  (line  6)
+* dictate-use-corrections:               Corrections.          (line 33)
+* dictate-use-corrections <1>:           Commands and corrections.
+                                                               (line  6)
 * dictate-vocabulary:                    Vocabulary.           (line  6)
 * dictate-vocabulary <1>:                Commands and corrections.
-                                                               (line 15)
+                                                               (line 18)
 * dictate-vocabulary-from-corrections:   Vocabulary.           (line  6)
 * dictate-vocabulary-from-corrections <1>: Commands and corrections.
-                                                               (line 17)
+                                                               (line 20)
 * dictating elsewhere:                   Typing and dictating at once.
                                                                (line  6)
 * enchant:                               Spell checking.       (line  6)
@@ -1139,23 +1154,23 @@ Node: Adding your own17028
 Node: Commands that take what you say next18318
 Node: Fixing what it gets wrong20026
 Node: Corrections20291
-Node: Replaying and retranscribing21719
-Node: Vocabulary22515
-Node: Spell checking23072
-Node: Several languages23823
-Node: Transcribing a file24712
-Node: Transcribing a meeting25780
-Node: Your own steps27814
-Node: Settings28428
-Node: Programs and model28767
-Node: Recording30067
-Node: Pauses and phrases31324
-Node: Text32390
-Node: Commands and corrections33135
-Node: Files and meetings33947
-Node: Troubleshooting34560
-Node: Key Index37042
-Node: Concept Index37462
+Node: Replaying and retranscribing22127
+Node: Vocabulary22923
+Node: Spell checking23480
+Node: Several languages24231
+Node: Transcribing a file25120
+Node: Transcribing a meeting26188
+Node: Your own steps28222
+Node: Settings28836
+Node: Programs and model29175
+Node: Recording30475
+Node: Pauses and phrases31732
+Node: Text32798
+Node: Commands and corrections33543
+Node: Files and meetings34514
+Node: Troubleshooting35127
+Node: Key Index37609
+Node: Concept Index38029
 
 End Tag Table
 

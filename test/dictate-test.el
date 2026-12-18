@@ -2000,5 +2000,69 @@ DIR is its folder.  Skipped without python3 and curl."
     (let ((dictate--recording session))
       (should (string-match-p "→ desktop" (dictate--mode-line-string))))))
 
+;;;; Corrections switch
+
+(ert-deftest dictate-test-corrections-off-keeps-everything ()
+  (let ((dictate-use-corrections nil)
+        (dictate-filler-words '("um"))
+        (dictate-corrections '(("troponine" . "troponin")))
+        (dictate-text-functions nil))
+    (should (equal (dictate--process-text "Um, the troponine is up.")
+                   "Um, the troponine is up."))))
+
+(ert-deftest dictate-test-corrections-off-no-vocabulary ()
+  (let ((dictate-use-corrections nil)
+        (dictate-vocabulary '("troponin"))
+        (dictate-corrections '(("troponine" . "troponin"))))
+    (should-not (dictate--vocabulary))))
+
+(ert-deftest dictate-test-corrections-on-unchanged ()
+  (let ((dictate-use-corrections t)
+        (dictate-filler-words '("um"))
+        (dictate-corrections '(("troponine" . "troponin")))
+        (dictate-text-functions nil))
+    (should (equal (dictate--process-text "Um, the troponine is up.")
+                   "The troponin is up."))))
+
+(ert-deftest dictate-test-toggle-corrections ()
+  (let ((dictate-use-corrections t) said)
+    (cl-letf (((symbol-function 'message)
+               (lambda (fmt &rest args) (setq said (apply #'format fmt args)))))
+      (dictate-toggle-corrections)
+      (should-not dictate-use-corrections)
+      (should (equal said "Dictate: corrections off"))
+      (dictate-toggle-corrections)
+      (should (equal said "Dictate: corrections on")))))
+
+(ert-deftest dictate-test-transcribe-file-corrections-off ()
+  "With corrections off, a file transcript is left as it was heard."
+  (let ((dictate-use-corrections nil)
+        (dictate-filler-words '("um"))
+        (dictate-corrections '(("troponine" . "troponin")))
+        (file (make-temp-file "dictate-test" nil ".srt"
+                              "1\n00:00:00,000 --> 00:00:02,000\nUm, the troponine is up.\n")))
+    (unwind-protect
+        (progn
+          (dictate--correct-transcript file)
+          (should (equal (with-temp-buffer (insert-file-contents file) (buffer-string))
+                         "1\n00:00:00,000 --> 00:00:02,000\nUm, the troponine is up.\n")))
+      (delete-file file))))
+
+(ert-deftest dictate-test-correct-says-corrections-off ()
+  "A correction is still learnt while corrections are off, and says so."
+  (let* ((dir (make-temp-file "dictate-test" t))
+         (dictate-corrections-file (expand-file-name "c.eld" dir))
+         (dictate--file-corrections nil)
+         (dictate-use-corrections nil)
+         said)
+    (unwind-protect
+        (cl-letf (((symbol-function 'message)
+                   (lambda (fmt &rest args) (setq said (apply #'format fmt args)))))
+          (with-temp-buffer
+            (dictate-correct "troponine" "troponin"))
+          (should (equal (dictate--learned-corrections) '(("troponine" . "troponin"))))
+          (should (string-suffix-p "; corrections are off" said)))
+      (delete-directory dir t))))
+
 (provide 'dictate-test)
 ;;; dictate-test.el ends here
