@@ -1044,12 +1044,12 @@ They are `dictate-vocabulary' and, with
 `dictate-vocabulary-from-corrections', what the corrections write;
 none when `dictate-use-corrections' is off."
   (when (dictate--clean-up-p)
-   (delete-dups
-   (append dictate-vocabulary
-           (when dictate-vocabulary-from-corrections
-             (seq-filter (lambda (meant) (string-match-p "[[:alpha:]]" meant))
-                         (mapcar #'cdr (append dictate-corrections
-                                               (dictate--learned-corrections)))))))))
+    (delete-dups
+     (append dictate-vocabulary
+             (when dictate-vocabulary-from-corrections
+               (seq-filter (lambda (meant) (string-match-p "[[:alpha:]]" meant))
+                           (mapcar #'cdr (append dictate-corrections
+                                                 (dictate--learned-corrections)))))))))
 
 (defun dictate--enqueue (session data &optional gap)
   "Save DATA as a WAV file and queue it for transcription in SESSION.
@@ -2713,11 +2713,12 @@ the format and where to write the transcript."
   (setq output (expand-file-name (or output (dictate--transcript-file file format))))
   (let* ((ffmpeg (dictate--ffmpeg))
          (program (dictate--program))
+         (clean (dictate--clean-up-p))
          (name (file-name-nondirectory file))
          (wav (progn (dictate--model) (dictate--wav-name)))
          ;; A whole recording is punctuated by the model: nobody said "period".
          (arguments (let ((dictate-punctuation 'model)
-                          (dictate-language (cond ((equal language "auto") nil)
+                          (dictate-language (cond ((member language '("auto" auto)) nil)
                                                   (language)
                                                   (t dictate-language))))
                       (append (dictate--arguments wav)
@@ -2730,7 +2731,8 @@ the format and where to write the transcript."
             (dictate--update-mode-line)
             (if failure
                 (message "Dictate: could not transcribe %s: %s" name failure)
-              (dictate--correct-transcript output)
+              (let ((dictate-use-corrections clean))
+                (dictate--correct-transcript output))
               (let ((buffer (find-buffer-visiting output)))
                 (if buffer
                     (with-current-buffer buffer (revert-buffer t t t))
@@ -2794,6 +2796,19 @@ exactly at END."
   (if (string-empty-p word) word
     (concat (upcase (substring word 0 1)) (substring word 1))))
 
+(defun dictate--filler-word-p (text before)
+  "Return non-nil when TEXT, a word after the word BEFORE, is a filler to drop.
+As in dictation: in lower case, or with a capital at the start of a
+sentence; not joined by a hyphen, nor after a number, as \"mm\" is."
+  (let* ((core (replace-regexp-in-string "[,.!?]+\\'" "" text))
+         (prev (and before (plist-get before :word)))
+         (case-fold-search nil))
+    (and (not (string-match-p "-" core))
+         (not (and prev (string-match-p "[0-9]\\'" prev)))
+         (or (member core (mapcar #'downcase dictate-filler-words))
+             (and (or (null prev) (string-match-p "[.?!]\\'" prev))
+                  (member core (mapcar #'capitalize dictate-filler-words)))))))
+
 (defun dictate--remove-filler-words (words)
   "WORDS without `dictate-filler-words', and the commas around them.
 A full stop on a filler goes to the word before it; the word after a
@@ -2801,8 +2816,7 @@ filler that had a capital gets one."
   (let (result capital)
     (dolist (w words)
       (let ((text (plist-get w :word)))
-        (if (member (downcase (replace-regexp-in-string "[[:punct:]]" "" text))
-                    dictate-filler-words)
+        (if (dictate--filler-word-p text (car result))
             (progn
               (setq capital (or capital
                                 (let ((case-fold-search nil))
@@ -2820,60 +2834,60 @@ filler that had a capital gets one."
     (nreverse result)))
 
 (defun dictate--correct-words (words heard meant)
-  "WORDS with every HEARD corrected to MEANT; see `dictate--clean-words'."
-  (let ((regexp (dictate--correction-regexp heard))
-        (case-fold-search t)
-        (pos 0))
-    (catch 'done
-      (while t
-        (let* ((texts (mapcar (lambda (w) (plist-get w :word)) words))
-               (text (string-join texts " "))
-               (starts (let ((at 0) list)
-                         (dolist (x texts) (push at list) (setq at (+ at 1 (length x))))
-                         (vconcat (nreverse list)))))
-          (unless (string-match regexp text pos) (throw 'done words))
-          (let* ((beg (match-beginning 0))
-                 (end (match-end 0))
-                 (found (match-string 0 text))
-                 (i (let ((k 0))
-                      (while (and (< (1+ k) (length starts)) (<= (aref starts (1+ k)) beg))
-                        (setq k (1+ k)))
-                      k))
-                 (j (let ((k i))
-                      (while (and (< (1+ k) (length starts)) (< (aref starts (1+ k)) end))
-                        (setq k (1+ k)))
-                      k))
-                 (first (nth i words))
-                 (last (nth j words))
-                 (new (concat (substring (plist-get first :word) 0 (- beg (aref starts i)))
-                              (dictate--match-case found meant)
-                              (substring (plist-get last :word) (- end (aref starts j)))))
+  "WORDS with every HEARD corrected to MEANT; see `dictate--clean-words'.
+One search over the words' text, and one pass to rebuild them, so a
+long recording with many corrections stays quick."
+  (let* ((vec (vconcat words))
+         (texts (vconcat (mapcar (lambda (w) (plist-get w :word)) words)))
+         (text (mapconcat #'identity texts " "))
+         (starts (let ((at 0) list)
+                   (mapc (lambda (x) (push at list) (setq at (+ at 1 (length x)))) texts)
+                   (vconcat (nreverse list))))
+         (regexp (dictate--correction-regexp heard))
+         (case-fold-search t)
+         (pos 0) (k 0) (last -1) runs)
+    ;; Each match: (I J . NEW), the run of words I..J and its new text.
+    (while (string-match regexp text pos)
+      (let ((beg (match-beginning 0))
+            (end (match-end 0))
+            (found (match-string 0 text)))
+        (while (and (< (1+ k) (length starts)) (<= (aref starts (1+ k)) beg))
+          (setq k (1+ k)))
+        (let ((j k))
+          (while (and (< (1+ j) (length starts)) (< (aref starts (1+ j)) end))
+            (setq j (1+ j)))
+          ;; A match within a word already corrected is left alone.
+          (when (> k last)
+            (push (cons k (cons j (concat (substring (aref texts k) 0 (- beg (aref starts k)))
+                                          (dictate--match-case found meant)
+                                          (substring (aref texts j) (- end (aref starts j))))))
+                  runs)
+            (setq last j)))
+        (setq pos (max end (1+ beg)))))
+    (if (null runs)
+        words
+      (let ((i 0) result)
+        (dolist (run (nreverse runs))
+          (let* ((first (car run)) (j (cadr run)) (new (cddr run))
                  (parts (split-string new))
-                 (before (seq-take words i))
-                 (after (nthcdr (1+ j) words)))
+                 (start (plist-get (aref vec first) :start))
+                 (stop (plist-get (aref vec j) :end))
+                 (speaker (plist-get (aref vec first) :speaker)))
+            (while (< i first) (push (aref vec i) result) (setq i (1+ i)))
             (cond
-             ((null parts)
-              (setq words (append before after)
-                    pos (aref starts i)))
+             ((null parts))
              ((string-match-p "\\`[[:punct:]]+\\'" new)
-              (when before
-                (let ((prev (car (last before))))
-                  (setf (car (last before))
-                        (plist-put (copy-sequence prev) :word
-                                   (concat (plist-get prev :word) new)))))
-              (setq words (append before after)
-                    pos (+ (aref starts i) (if before (length new) 0))))
+              (when result
+                (setcar result (plist-put (copy-sequence (car result)) :word
+                                          (concat (plist-get (car result) :word) new)))))
              (t
-              (setq words
-                    (append before
-                            (cl-mapcar (lambda (part time)
-                                         (dictate--timed-word part (car time) (cdr time)
-                                                              (plist-get first :speaker)))
-                                       parts
-                                       (dictate--spread parts (plist-get first :start)
-                                                        (plist-get last :end)))
-                            after)
-                    pos (+ (aref starts i) (length (string-join parts " "))))))))))))
+              (cl-mapc (lambda (part time)
+                         (push (dictate--timed-word part (car time) (cdr time) speaker)
+                               result))
+                       parts (dictate--spread parts start stop))))
+            (setq i (1+ j))))
+        (while (< i (length vec)) (push (aref vec i) result) (setq i (1+ i)))
+        (nreverse result)))))
 
 (defun dictate--clean-words (words &optional corrections)
   "WORDS, timed-word plists, without fillers and corrected.
@@ -2924,6 +2938,7 @@ only while it runs, in a folder only you can read."
                     (plist-get options :corrections)
                   (dictate--clean-up-p)))
          (speakers (plist-get options :speakers))
+         (speaker-arguments (and speakers (dictate--diarize-arguments)))
          (corrections (and clean (append dictate-corrections
                                          (dictate--learned-corrections))))
          (fillers dictate-filler-words)
@@ -2972,7 +2987,7 @@ only while it runs, in a folder only you can read."
            (funcall finish (list :error failure))
          (dictate--run
           "dictate-words"
-          (cons program (append arguments (and speakers (dictate--diarize-arguments))))
+          (cons program (append arguments speaker-arguments))
           (lambda (failure)
             (cond
              ((not failure) (funcall finish (funcall read nil)))

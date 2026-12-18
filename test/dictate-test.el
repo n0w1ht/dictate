@@ -2464,5 +2464,68 @@ otherwise writes two overlapping turns after -o, later one first."
   (let ((dictate-corrections '(("" . "x") ("  " . "y"))) (dictate-filler-words nil))
     (should (equal (dictate-test--clean "a" "b") "a b"))))
 
+;;;; The small things from the review
+
+(ert-deftest dictate-test-clean-words-many-matches ()
+  "Thousands of corrections in an hour of words don't freeze Emacs."
+  (let* ((dictate-corrections '(("troponine" . "troponin")))
+         (dictate-filler-words nil)
+         (words (let (list)
+                  (dotimes (i 10000)
+                    (push (dictate-test--w (if (zerop (% i 2)) "troponine" "up")
+                                           i (+ i 0.5))
+                          list))
+                  (nreverse list)))
+         (start (float-time))
+         (out (dictate--clean-words words)))
+    (should (< (- (float-time) start) 1.0))
+    (should (= (length out) 10000))
+    (should (equal (plist-get (car out) :word) "troponin"))
+    (should (equal (plist-get (nth 9998 out) :word) "troponin"))
+    (should (= (plist-get (nth 9998 out) :start) 9998))))
+
+(ert-deftest dictate-test-clean-words-filler-rules-as-dictating ()
+  "Fillers in timed words follow the rules of dictation."
+  (let ((dictate-corrections nil) (dictate-filler-words '("um" "mm")))
+    (should (equal (dictate-test--clean "I" "said" "UM" "loudly.") "I said UM loudly."))
+    (should (equal (dictate-test--clean "It" "is" "5" "mm" "wide.") "It is 5 mm wide."))
+    (should (equal (dictate-test--clean "Yes." "Um," "the" "end.") "Yes. The end."))
+    (should (equal (dictate-test--clean "the" "Um" "end") "the Um end"))
+    (should (equal (dictate-test--clean "um-hum" "yes") "um-hum yes"))))
+
+(ert-deftest dictate-test-timed-words-diarization-model-at-call ()
+  "The diarization model is the one set when you called."
+  (skip-unless (executable-find "ffmpeg"))
+  (dictate-test--with-words
+    (let ((dictate-diarization-model "first.gguf") result)
+      (dictate-transcribe-words wav (lambda (r) (setq result r)) :speakers t)
+      (setq dictate-diarization-model "second.gguf")
+      (should (dictate-test--wait (lambda () result) 20))
+      (should (string-match-p "--diar-model first.gguf" (dictate-test--args dir))))))
+
+(ert-deftest dictate-test-transcribe-file-corrections-at-call ()
+  "Turning corrections off while a file runs doesn't change it."
+  (skip-unless (executable-find "ffmpeg"))
+  (dictate-test--with-file-nemo
+    (let ((dictate-use-corrections t)
+          (dictate-filler-words nil)
+          (dictate-corrections '(("napot" . "estét"))))
+      (dictate-transcribe-file video "text")
+      (setq dictate-use-corrections nil)
+      (should (dictate-test--wait (lambda () (= dictate--jobs 0)) 20))
+      (should (equal (with-temp-buffer
+                       (insert-file-contents (expand-file-name "talk.txt" dir))
+                       (buffer-string))
+                     "Jó estét.\n")))))
+
+(ert-deftest dictate-test-transcribe-file-auto-symbol ()
+  "The symbol `auto' lets the model tell, as \"auto\" does."
+  (skip-unless (executable-find "ffmpeg"))
+  (dictate-test--with-file-nemo
+    (let ((dictate-language "en"))
+      (dictate-transcribe-file video "text" nil 'auto)
+      (should (dictate-test--wait (lambda () (= dictate--jobs 0)) 20))
+      (should-not (string-match-p "--language" (dictate-test--file-args dir))))))
+
 (provide 'dictate-test)
 ;;; dictate-test.el ends here
