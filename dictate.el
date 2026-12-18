@@ -214,6 +214,11 @@ model: run \"nemo-speech pull nemotron-diar\" once."
 See `dictate-meeting-speakers'."
   :type 'boolean)
 
+(defcustom dictate-diarization-model nil
+  "The model that tells speakers apart, a .gguf file or a model name.
+When nil, NeMo-Speech's own (Nemotron-3-Diarization)."
+  :type '(choice (const :tag "NeMo-Speech's own" nil) string))
+
 (defcustom dictate-stop-timeout 4
   "Seconds to wait for ffmpeg to finish after asking it to stop."
   :type 'number)
@@ -475,6 +480,7 @@ With more than one, the mode line shows the language while you dictate."
   (unsaved nil)     ; its samples not yet written, newest first
   (unsaved-bytes 0) ; their length
   start             ; marker where a meeting's text begins
+  language          ; `dictate-language' when it started, for a meeting's labels
   typed             ; the meeting's text as dictate last left it
   edited            ; non-nil once you changed the meeting's text
   stopping cancelled done
@@ -763,6 +769,7 @@ With MEETING, record `dictate-meeting-input-args' phrase by phrase."
                    :marker (copy-marker (point))
                    :live (or meeting dictate-live)
                    :meeting meeting
+                   :language dictate-language
                    :start (and meeting dictate-meeting-speakers (copy-marker (point)))
                    :audio (and meeting dictate-meeting-speakers
                                (make-temp-file
@@ -1071,6 +1078,12 @@ GAP is the seconds of quiet before it, or nil when unknown."
                   (dictate--vocabulary))
           dictate-extra-args))
 
+(defun dictate--diarize-arguments ()
+  "Return the nemo-speech arguments that label who speaks."
+  (cons "--diarize"
+        (when dictate-diarization-model
+          (list "--diar-model" dictate-diarization-model))))
+
 (defun dictate--next (session)
   "Transcribe the next phrase queued in SESSION, unless one is running.
 Phrases are transcribed one at a time, so they are typed in order."
@@ -1149,9 +1162,11 @@ was changed in the meantime: then it goes after it."
       (cl-incf dictate--jobs)
       (dictate--update-mode-line)
       (message "Dictate: the meeting is typed; now labelling who spoke…")
-      (let ((arguments (let ((dictate-punctuation 'model))
+      (let ((arguments (let ((dictate-punctuation 'model)
+                             (dictate-language (dictate--session-language session)))
                          (append (dictate--arguments wav)
-                                 (list "--diarize" "--format" "text" "--output" txt)))))
+                                 (dictate--diarize-arguments)
+                                 (list "--format" "text" "--output" txt)))))
         (dictate--run
          "dictate-convert"
          (list (dictate--ffmpeg) "-hide_banner" "-loglevel" "error" "-nostdin" "-y"
@@ -2654,14 +2669,17 @@ lines it printed."
            (funcall callback failure)))))))
 
 ;;;###autoload
-(defun dictate-transcribe-file (file &optional format output)
+(defun dictate-transcribe-file (file &optional format output language)
   "Transcribe the speech in FILE, a video or audio file.
 The transcript is written in FORMAT, by default `dictate-file-format',
 to OUTPUT, by default beside FILE with the format's extension, and
 shown when it is done.  It runs in the background; the corrections of
-`dictate-correct' are made in it.  Interactively, in Dired the file at
-point is offered, and with a prefix argument you are asked for the
-format and where to write the transcript."
+`dictate-correct' are made in it.  LANGUAGE is the language spoken, a
+code such as \"hu\", or \"auto\" to let the model tell; by default
+`dictate-language'.  Interactively, in Dired the file at point
+is offered; when `dictate-languages' has more than one, you are asked
+which language it is in; and with a prefix argument you are asked for
+the format and where to write the transcript."
   (interactive
    (let* ((here (and (derived-mode-p 'dired-mode) (dired-get-filename nil t)))
           (file (expand-file-name
@@ -2671,6 +2689,11 @@ format and where to write the transcript."
                       (completing-read "Format: " dictate--file-extensions nil t
                                        nil nil dictate-file-format)
                     dictate-file-format))
+          (language (when (cdr dictate-languages)
+                      (let ((current (or dictate-language "auto")))
+                        (completing-read (format "Language (default %s): " current)
+                                         (cons "auto" dictate-languages)
+                                         nil nil nil nil current))))
           (output (dictate--transcript-file file format)))
      (when current-prefix-arg
        (setq output (read-file-name "Write the transcript to: "
@@ -2680,7 +2703,7 @@ format and where to write the transcript."
                 (not (y-or-n-p (format "%s exists; replace it? "
                                        (abbreviate-file-name output)))))
        (user-error "Dictate: nothing transcribed"))
-     (list file format output)))
+     (list file format output language)))
   (setq file (expand-file-name file)
         format (or format dictate-file-format))
   (unless (assoc format dictate--file-extensions)
@@ -2694,9 +2717,12 @@ format and where to write the transcript."
          ;; make-temp-file makes it readable by its owner only.
          (wav (progn (dictate--model) (make-temp-file "dictate-file-" nil ".wav")))
          ;; A whole recording is punctuated by the model: nobody said "period".
-         (arguments (let ((dictate-punctuation 'model))
+         (arguments (let ((dictate-punctuation 'model)
+                          (dictate-language (cond ((equal language "auto") nil)
+                                                  (language)
+                                                  (t dictate-language))))
                       (append (dictate--arguments wav)
-                              (when dictate-file-speakers (list "--diarize"))
+                              (when dictate-file-speakers (dictate--diarize-arguments))
                               (list "--format" format "--output" output))))
          (done
           (lambda (failure)

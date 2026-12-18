@@ -2064,5 +2064,112 @@ DIR is its folder.  Skipped without python3 and curl."
           (should (string-suffix-p "; corrections are off" said)))
       (delete-directory dir t))))
 
+;;;; Languages for files and meetings
+
+(defmacro dictate-test--with-file-nemo (&rest body)
+  "Run BODY with `dir', a fake nemo-speech that logs its arguments to
+DIR/args, and `video', a two-second file to transcribe."
+  (declare (indent 0))
+  `(let* ((dir (make-temp-file "dictate-file" t))
+          (dictate-program (expand-file-name "nemo-speech" dir))
+          (dictate-model (expand-file-name "orukeet.gguf" dir))
+          (dictate-file-format "text")
+          (dictate-vocabulary nil)
+          (dictate-extra-args nil)
+          (dictate--jobs 0)
+          (video (expand-file-name "talk.wav" dir)))
+     (unwind-protect
+         (progn
+           (with-temp-file dictate-program
+             (insert "#!/bin/sh\n"
+                     "echo \"$*\" > " (shell-quote-argument (expand-file-name "args" dir)) "\n"
+                     "while [ \"$1\" != --output ]; do shift; done\n"
+                     "echo 'Jó napot.' > \"$2\"\n"))
+           (set-file-modes dictate-program #o755)
+           (write-region "" nil dictate-model)
+           (call-process "ffmpeg" nil nil nil "-v" "error" "-f" "lavfi" "-i"
+                         "sine=d=2" video)
+           ,@body)
+       (dolist (b (buffer-list))
+         (when (and (buffer-file-name b) (string-prefix-p dir (buffer-file-name b)))
+           (kill-buffer b)))
+       (delete-directory dir t))))
+
+(defun dictate-test--file-args (dir)
+  "The arguments the fake nemo-speech in DIR was last called with."
+  (with-temp-buffer (insert-file-contents (expand-file-name "args" dir))
+                    (buffer-string)))
+
+(ert-deftest dictate-test-transcribe-file-language ()
+  "A file can be transcribed in another language, leaving yours alone."
+  (skip-unless (executable-find "ffmpeg"))
+  (dictate-test--with-file-nemo
+    (let ((dictate-language "en"))
+      (dictate-transcribe-file video "text" nil "hu")
+      (should (dictate-test--wait (lambda () (= dictate--jobs 0)) 20))
+      (should (string-match-p "--language hu" (dictate-test--file-args dir)))
+      (should (equal dictate-language "en")))))
+
+(ert-deftest dictate-test-transcribe-file-asks-language ()
+  "With several languages, you are asked which one the file is in."
+  (skip-unless (executable-find "ffmpeg"))
+  (dictate-test--with-file-nemo
+    (let ((dictate-language "en")
+          (dictate-languages '("en" "hu")))
+      (cl-letf (((symbol-function 'read-file-name) (lambda (&rest _) video))
+                ((symbol-function 'completing-read) (lambda (&rest _) "hu")))
+        (call-interactively #'dictate-transcribe-file))
+      (should (dictate-test--wait (lambda () (= dictate--jobs 0)) 20))
+      (should (string-match-p "--language hu" (dictate-test--file-args dir)))
+      (delete-file (expand-file-name "talk.txt" dir))
+      (let ((dictate-languages '("en")))
+        (cl-letf (((symbol-function 'read-file-name) (lambda (&rest _) video))
+                  ((symbol-function 'completing-read)
+                   (lambda (&rest _) (error "Asked for a language"))))
+          (call-interactively #'dictate-transcribe-file))
+        (should (dictate-test--wait (lambda () (= dictate--jobs 0)) 20))
+        (should (string-match-p "--language en" (dictate-test--file-args dir))))
+      ;; "auto" lets the model tell.
+      (delete-file (expand-file-name "talk.txt" dir))
+      (dictate-transcribe-file video "text" nil "auto")
+      (should (dictate-test--wait (lambda () (= dictate--jobs 0)) 20))
+      (should-not (string-match-p "--language" (dictate-test--file-args dir))))))
+
+(ert-deftest dictate-test-diarize-arguments ()
+  (let ((dictate-diarization-model nil))
+    (should (equal (dictate--diarize-arguments) '("--diarize"))))
+  (let ((dictate-diarization-model "m.gguf"))
+    (should (equal (dictate--diarize-arguments) '("--diarize" "--diar-model" "m.gguf")))))
+
+(ert-deftest dictate-test-meeting-speakers-language ()
+  "Speakers are labelled in the language the meeting started in."
+  (skip-unless (executable-find "ffmpeg"))
+  (dictate-test--with-setup "unused"
+    (let* ((dictate-live-pause 0.7)
+           (dictate-meeting-speakers t)
+           (dictate-language "hu")
+           (talk (expand-file-name "talk.wav" dir))
+           (dictate-meeting-input-args (list "-re" "-i" talk)))
+      (with-temp-file dictate-program
+        (insert "#!/bin/sh\n"
+                "case \"$*\" in *--diarize*)\n"
+                "  echo \"$*\" > " (shell-quote-argument (expand-file-name "diarize" dir)) "\n"
+                "  while [ \"$1\" != --output ]; do shift; done\n"
+                "  printf 'Speaker 1: Igen.\\n' > \"$2\" ;;\n"
+                "*) echo 'Igen.' ;;\n"
+                "esac\n"))
+      (call-process "ffmpeg" nil nil nil "-v" "error" "-f" "lavfi" "-i"
+                    "aevalsrc=0.15*sin(2*PI*440*t)*between(t\\,1\\,2.5)+0.002*random(0):s=16000:d=4"
+                    talk)
+      (with-temp-buffer
+        (dictate-meeting)
+        (setq dictate-language "en")
+        (should (dictate-test--wait (lambda () (null dictate--recording)) 10))
+        (should (dictate-test--wait (lambda () (= dictate--jobs 0)) 20))
+        (should (string-match-p "--language hu"
+                                (with-temp-buffer
+                                  (insert-file-contents (expand-file-name "diarize" dir))
+                                  (buffer-string))))))))
+
 (provide 'dictate-test)
 ;;; dictate-test.el ends here

@@ -199,7 +199,9 @@ audio file (anything ffmpeg can read: mp4, mkv, webm, mp3, m4a…) and
 writes the transcript beside it: `talk.mkv` gives `talk.txt`. In Dired
 the file at point is offered. It runs in the background, the mode line
 shows **Transcribing…**, and the transcript opens when it is done. An
-hour of speech takes a couple of minutes on a graphics card.
+hour of speech takes a couple of minutes on a graphics card. When
+`dictate-languages` has more than one language, it asks which one the
+file is in (or "auto" to let the model tell); yours stays as it was.
 
 Set `dictate-file-format` to `"srt"` or `"vtt"` for subtitles with
 times instead of plain text. With `C-u`, it asks for the format and
@@ -243,7 +245,9 @@ capitals and punctuation on a whole recording, more often when it
 starts in the middle of a sentence. This needs the diarization model, once:
 `nemo-speech pull nemotron-diar` (100 MB). Set `dictate-meeting-speakers`
 to nil to keep the live text only; set `dictate-file-speakers` to t to
-label speakers in `dictate-transcribe-file` too.
+label speakers in `dictate-transcribe-file` too. Speakers are labelled
+in the language the meeting started in. To use another diarization
+model, set `dictate-diarization-model`.
 
 The meeting's audio is kept in a temporary folder only you can read,
 and deleted once the speakers are labelled.
@@ -415,6 +419,7 @@ not to be taken for speech.
 | `dictate-meeting-max-seconds` | 14400 | longest meeting |
 | `dictate-meeting-speakers` | t | after a meeting, transcribe it again with who spoke |
 | `dictate-file-speakers` | nil | label who spoke in `dictate-transcribe-file` |
+| `dictate-diarization-model` | nil | the model that tells speakers apart; nil is NeMo-Speech's own |
 | `dictate-keep-audio` | nil | keep the last recording as `last.wav` in `dictate-directory` (`.emacs.d/dictate/`) |
 | `dictate-commands` | see above | spoken commands |
 | `dictate-after-insert-hook` | nil | functions run with the start and end of the text |

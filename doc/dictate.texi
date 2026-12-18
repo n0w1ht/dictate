@@ -729,6 +729,11 @@ the background, the mode line shows @samp{Transcribing…}, and the
 transcript opens when it is done.  An hour of speech takes a couple of
 minutes on a graphics card.
 
+@cindex language of a file
+When @code{dictate-languages} has more than one language, it asks
+which one the file is in, offering the one you dictate in; @samp{auto}
+lets the model tell.  Your own language stays as it was.
+
 Set @code{dictate-file-format} to @code{"srt"} or @code{"vtt"} for
 subtitles with times instead of plain text.  With @kbd{C-u}, it asks
 for the format and where to write the transcript.  The model
@@ -739,6 +744,12 @@ apply as when dictating.
 @vindex dictate-file-speakers
 Set @code{dictate-file-speakers} to @code{t} to label who speaks
 (@pxref{Transcribing a meeting}, for what that needs).
+
+@vindex dictate-diarization-model
+Speakers are told apart by NeMo-Speech's own diarization model; set
+@code{dictate-diarization-model} to a @file{.gguf} file or a model name
+to use another.  A meeting's speakers are labelled in the language the
+meeting started in, even if you switched during it.
 
 @node Transcribing a meeting
 @chapter Transcribing a meeting
@@ -975,6 +986,8 @@ What @code{dictate-meeting} records, as ffmpeg arguments.
 The longest meeting, 4 hours.
 @item dictate-meeting-speakers
 After a meeting, transcribe it again with who spoke, @code{t}.
+@item dictate-diarization-model
+The model that tells speakers apart; @code{nil} is NeMo-Speech's own.
 @end vtable
 
 @node Troubleshooting

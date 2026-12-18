@@ -624,6 +624,10 @@ file at point is offered.  It runs in the background, the mode line
 shows ‘Transcribing…’, and the transcript opens when it is done.  An
 hour of speech takes a couple of minutes on a graphics card.
 
+   When ‘dictate-languages’ has more than one language, it asks which
+one the file is in, offering the one you dictate in; ‘auto’ lets the
+model tell.  Your own language stays as it was.
+
    Set ‘dictate-file-format’ to ‘"srt"’ or ‘"vtt"’ for subtitles with
 times instead of plain text.  With ‘C-u’, it asks for the format and
 where to write the transcript.  The model punctuates the transcript even
@@ -632,6 +636,11 @@ device and corrections apply as when dictating.
 
    Set ‘dictate-file-speakers’ to ‘t’ to label who speaks (*note
 Transcribing a meeting::, for what that needs).
+
+   Speakers are told apart by NeMo-Speech's own diarization model; set
+‘dictate-diarization-model’ to a ‘.gguf’ file or a model name to use
+another.  A meeting's speakers are labelled in the language the meeting
+started in, even if you switched during it.
 
 
 File: dictate.info,  Node: Transcribing a meeting,  Next: Your own steps,  Prev: Transcribing a file,  Up: Top
@@ -868,6 +877,8 @@ File: dictate.info,  Node: Files and meetings,  Prev: Commands and corrections, 
      The longest meeting, 4 hours.
 ‘dictate-meeting-speakers’
      After a meeting, transcribe it again with who spoke, ‘t’.
+‘dictate-diarization-model’
+     The model that tells speakers apart; ‘nil’ is NeMo-Speech's own.
 
 
 File: dictate.info,  Node: Troubleshooting,  Next: Key Index,  Prev: Settings,  Up: Top
@@ -982,6 +993,8 @@ Concept Index
 * dictate-delete-last:                   Built-in commands.    (line 28)
 * dictate-desktop:                       Other programs.       (line  6)
 * dictate-device:                        Programs and model.   (line 14)
+* dictate-diarization-model:             Transcribing a file.  (line 26)
+* dictate-diarization-model <1>:         Files and meetings.   (line 17)
 * dictate-dictionary:                    Spell checking.       (line  6)
 * dictate-dictionary <1>:                Commands and corrections.
                                                                (line 22)
@@ -990,7 +1003,7 @@ Concept Index
 * dictate-ffmpeg-program:                Recording.            (line  6)
 * dictate-file-format:                   Transcribing a file.  (line  6)
 * dictate-file-format <1>:               Files and meetings.   (line  6)
-* dictate-file-speakers:                 Transcribing a file.  (line 19)
+* dictate-file-speakers:                 Transcribing a file.  (line 23)
 * dictate-file-speakers <1>:             Files and meetings.   (line  9)
 * dictate-filler-words:                  Corrections.          (line  6)
 * dictate-filler-words <1>:              Text.                 (line 11)
@@ -1087,6 +1100,7 @@ Concept Index
 * headings:                              Headings and lists.   (line  6)
 * how it works:                          Overview.             (line  6)
 * IBus:                                  Other programs.       (line  6)
+* language of a file:                    Transcribing a file.  (line 13)
 * languages:                             Several languages.    (line  6)
 * lists:                                 Headings and lists.   (line  6)
 * literal:                               Punctuation.          (line 24)
@@ -1159,18 +1173,18 @@ Node: Vocabulary22923
 Node: Spell checking23480
 Node: Several languages24231
 Node: Transcribing a file25120
-Node: Transcribing a meeting26188
-Node: Your own steps28222
-Node: Settings28836
-Node: Programs and model29175
-Node: Recording30475
-Node: Pauses and phrases31732
-Node: Text32798
-Node: Commands and corrections33543
-Node: Files and meetings34514
-Node: Troubleshooting35127
-Node: Key Index37609
-Node: Concept Index38029
+Node: Transcribing a meeting26649
+Node: Your own steps28683
+Node: Settings29297
+Node: Programs and model29636
+Node: Recording30936
+Node: Pauses and phrases32193
+Node: Text33259
+Node: Commands and corrections34004
+Node: Files and meetings34975
+Node: Troubleshooting35694
+Node: Key Index38176
+Node: Concept Index38596
 
 End Tag Table
 
