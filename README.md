@@ -293,6 +293,28 @@ type, or nil to drop the phrase:
           (lambda (text) (replace-regexp-in-string "\\bmilligrams\\b" "mg" text)))
 ```
 
+### For other packages
+
+`dictate-transcribe-words` gives another package the words of a
+recording, each with its time and, if asked, who said it. It runs in
+the background and calls you back once:
+
+```elisp
+(dictate-transcribe-words "~/talk.mp4"
+  (lambda (result)
+    (if (plist-get result :error)
+        (message "No words: %s" (plist-get result :error))
+      (dolist (w (plist-get result :words))
+        (message "%s at %.2f s, speaker %s"
+                 (plist-get w :word) (plist-get w :start) (plist-get w :speaker)))))
+  :language "hu" :speakers t :corrections nil)
+```
+
+`:language` is a code or `auto`, by default `dictate-language`;
+`:corrections` nil gives exactly what the model heard, by default
+`dictate-use-corrections`. If speakers can't be told apart, the words
+still come, with `:speakers-error` saying why.
+
 ## Voice commands
 
 Say a command on its own, with a short pause before and after it:

@@ -2711,11 +2711,9 @@ the format and where to write the transcript."
   (unless (file-readable-p file)
     (user-error "Dictate: cannot read %s" file))
   (setq output (expand-file-name (or output (dictate--transcript-file file format))))
-  (let* ((ffmpeg (dictate--ffmpeg))
-         (program (dictate--program))
+  (let* ((program (dictate--program))
          (name (file-name-nondirectory file))
-         ;; make-temp-file makes it readable by its owner only.
-         (wav (progn (dictate--model) (make-temp-file "dictate-file-" nil ".wav")))
+         (wav (progn (dictate--model) (dictate--wav-name)))
          ;; A whole recording is punctuated by the model: nobody said "period".
          (arguments (let ((dictate-punctuation 'model)
                           (dictate-language (cond ((equal language "auto") nil)
@@ -2742,15 +2740,27 @@ the format and where to write the transcript."
     (cl-incf dictate--jobs)
     (dictate--update-mode-line)
     (message "Dictate: transcribing %s…" name)
-    ;; nemo-speech reads only WAV: 16 kHz mono, like the microphone.
-    (dictate--run "dictate-convert"
-                  (list ffmpeg "-hide_banner" "-loglevel" "error" "-nostdin" "-y"
-                        "-i" file "-vn" "-ac" "1" "-ar" "16000" wav)
-                  (lambda (failure)
-                    (if failure
-                        (funcall done (concat "ffmpeg: " failure))
-                      (dictate--run "dictate-transcribe-file"
-                                    (cons program arguments) done))))))
+    (dictate--to-wav file wav
+                     (lambda (failure)
+                       (if failure
+                           (funcall done failure)
+                         (dictate--run "dictate-transcribe-file"
+                                       (cons program arguments) done))))))
+
+(defun dictate--wav-name ()
+  "Return a new file name for a WAV in the private audio folder."
+  ;; make-temp-file makes it readable by its owner only.
+  (make-temp-file (expand-file-name "file-" (dictate--audio-directory)) nil ".wav"))
+
+(defun dictate--to-wav (file wav callback)
+  "Convert FILE, audio or video, to WAV in the background.
+nemo-speech reads only WAV: 16 kHz mono, like the microphone.  CALLBACK
+gets nil when it worked, or else what went wrong."
+  (dictate--run "dictate-convert"
+                (list (dictate--ffmpeg) "-hide_banner" "-loglevel" "error" "-nostdin" "-y"
+                      "-i" file "-vn" "-ac" "1" "-ar" "16000" wav)
+                (lambda (failure)
+                  (funcall callback (and failure (concat "ffmpeg: " failure))))))
 
 ;;;; Timed words
 
@@ -2856,16 +2866,115 @@ The word after a filler that had a capital gets one."
                             after)
                     pos (+ (aref starts i) (length (string-join parts " "))))))))))))
 
-(defun dictate--clean-words (words)
+(defun dictate--clean-words (words &optional corrections)
   "WORDS, timed-word plists, without fillers and corrected.
-A correction that matches a run of words replaces it with the words it
-writes, sharing the run's time; one that writes nothing drops the run;
-one that writes only punctuation joins it to the word before.  WORDS
-is left as it was."
+CORRECTIONS are (HEARD . MEANT) pairs, by default `dictate-corrections'
+and the learnt ones; `none' makes none.  A correction that matches a
+run of words replaces it with the words it writes, sharing the run's
+time; one that writes nothing drops the run; one that writes only
+punctuation joins it to the word before.  WORDS is left as it was."
   (let ((words (dictate--remove-filler-words (mapcar #'copy-sequence words))))
-    (dolist (c (append dictate-corrections (dictate--learned-corrections)))
+    (dolist (c (cond ((eq corrections 'none) nil)
+                     (corrections)
+                     (t (append dictate-corrections (dictate--learned-corrections)))))
       (setq words (dictate--correct-words words (car c) (cdr c))))
     words))
+
+;;;###autoload
+(defun dictate-transcribe-words (file callback &rest options)
+  "Transcribe FILE in the background, and give CALLBACK its timed words.
+FILE is any audio or video ffmpeg reads.  OPTIONS is a plist:
+
+  :language     a code such as \"hu\", or `auto' to let the model
+                tell; by default `dictate-language'.
+  :speakers     non-nil to say who speaks each word.
+  :corrections  t or nil: make corrections, leave out fillers and
+                favour your vocabulary, or give exactly what the model
+                heard; by default `dictate-use-corrections'.
+
+CALLBACK is called once with a plist.  When it worked:
+\(:words WORDS :duration SECONDS), each word a plist (:word STRING
+:start SECONDS :end SECONDS), with :speaker, a number from 1, when you
+asked for speakers.  When speakers could not be told apart the words
+come without them, and the plist has :speakers-error, a message.  When
+it failed: (:error MESSAGE).  Settings are read when you call it, so
+changing them meanwhile doesn't change this call.  The audio is kept
+only while it runs, in a folder only you can read."
+  (setq file (expand-file-name file))
+  (unless (file-readable-p file)
+    (user-error "Dictate: cannot read %s" file))
+  (let* ((program (dictate--program))
+         (language (let ((l (plist-get options :language)))
+                     (cond ((memq l '(auto nil)) (if (eq l 'auto) nil dictate-language))
+                           ((equal l "auto") nil)
+                           (t l))))
+         (clean (if (plist-member options :corrections)
+                    (plist-get options :corrections)
+                  (dictate--clean-up-p)))
+         (speakers (plist-get options :speakers))
+         (corrections (and clean (append dictate-corrections
+                                         (dictate--learned-corrections))))
+         (fillers dictate-filler-words)
+         (wav (progn (dictate--model) (dictate--wav-name)))
+         (out (make-temp-file (expand-file-name "words-" (dictate--audio-directory))
+                              nil ".json"))
+         (arguments (let ((dictate-language language)
+                          (dictate-use-corrections clean)
+                          (dictate-punctuation 'model))
+                      (append (dictate--arguments wav)
+                              (list "--word-times" "-f" "json" "--force" "-o" out))))
+         (finish
+          (lambda (result)
+            (ignore-errors (delete-file wav))
+            (ignore-errors (delete-file out))
+            (setq dictate--jobs (max 0 (1- dictate--jobs)))
+            (dictate--update-mode-line)
+            (funcall callback result)))
+         (read
+          (lambda (extra)
+            (condition-case err
+                (let* ((json-object-type 'alist)
+                       (json-array-type 'list)
+                       (json-key-type 'symbol)
+                       (data (json-read-file out))
+                       (words (mapcar
+                               (lambda (w)
+                                 (dictate--timed-word
+                                  (alist-get 'word w) (alist-get 'start w) (alist-get 'end w)
+                                  ;; Not from the run without speakers.
+                                  (and speakers (not extra) (alist-get 'speaker w))))
+                               (alist-get 'words data))))
+                  (when clean
+                    (let ((dictate-filler-words fillers))
+                      (setq words (dictate--clean-words words (or corrections 'none)))))
+                  (append (list :words words :duration (alist-get 'duration data))
+                          extra))
+              (error (list :error (format "cannot read nemo-speech's words: %s"
+                                          (error-message-string err))))))))
+    (cl-incf dictate--jobs)
+    (dictate--update-mode-line)
+    (dictate--to-wav
+     file wav
+     (lambda (failure)
+       (if failure
+           (funcall finish (list :error failure))
+         (dictate--run
+          "dictate-words"
+          (cons program (append arguments (and speakers (dictate--diarize-arguments))))
+          (lambda (failure)
+            (cond
+             ((not failure) (funcall finish (funcall read nil)))
+             ((not speakers) (funcall finish (list :error failure)))
+             (t
+              ;; Without speakers, then.
+              (dictate--run "dictate-words" (cons program arguments)
+                            (lambda (again)
+                              (funcall finish
+                                       (if again
+                                           (list :error again)
+                                         (funcall read (list :speakers-error
+                                                             failure)))))))))))))
+    nil))
 
 ;;;; Typing in other programs
 

@@ -54,6 +54,7 @@ topic up in the index, and @kbd{s} searches the text.
 * Transcribing a file::         Videos and recordings to text or subtitles.
 * Transcribing a meeting::      Calls as they go on, and who spoke.
 * Your own steps::              Changing each phrase, hooks.
+* For other packages::          Timed words and speakers, from Lisp.
 * Settings::                    Every option in one place.
 * Troubleshooting::             When something doesn't work.
 * Key Index::
@@ -818,6 +819,50 @@ returns the text to type, or @code{nil} to drop the phrase:
 @vindex dictate-after-insert-hook
 @code{dictate-after-insert-hook} runs after each phrase is typed, with
 the start and end of its text, in the buffer it went into.
+
+@node For other packages
+@chapter For other packages
+
+@findex dictate-transcribe-words
+@cindex timed words
+@cindex word times
+Another package can have dictate transcribe a recording and get each
+word with its time, and who said it.  @code{dictate-transcribe-words}
+runs in the background and calls you back once, with a plist:
+
+@lisp
+(dictate-transcribe-words "~/talk.mp4"
+  (lambda (result)
+    (if (plist-get result :error)
+        (message "No words: %s" (plist-get result :error))
+      (dolist (w (plist-get result :words))
+        (message "%s at %.2f s, speaker %s"
+                 (plist-get w :word) (plist-get w :start)
+                 (plist-get w :speaker)))))
+  :language "hu" :speakers t :corrections nil)
+@end lisp
+
+@table @code
+@item :language
+A code such as @code{"hu"}, or @code{auto} to let the model tell; by
+default @code{dictate-language}.
+@item :speakers
+Non-@code{nil} to number who speaks each word, from 1.
+@item :corrections
+@code{t} or @code{nil}: make corrections, leave out fillers and favour
+your vocabulary, or give exactly what the model heard; by default
+@code{dictate-use-corrections}.
+@end table
+
+When it worked, the result is @code{(:words @var{words} :duration
+@var{seconds})}, each word a plist @code{(:word :start :end)}, with
+@code{:speaker} when you asked.  A correction that changes how many
+words there are shares their time among the words it writes.  When
+speakers can't be told apart, the words come without them and the
+result has @code{:speakers-error}.  When it failed, the result is
+@code{(:error @var{message})}.  Your settings are read when you call it,
+and the audio is kept only while it runs, in a folder only you can
+read.
 
 @node Settings
 @chapter Settings

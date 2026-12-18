@@ -2237,5 +2237,131 @@ DIR/args, and `video', a two-second file to transcribe."
     (dictate--clean-words words)
     (should (equal words (list (dictate-test--w "a" 0 1))))))
 
+;;;; Timed words for other packages
+
+(defmacro dictate-test--with-words (&rest body)
+  "Run BODY with `dir', `wav' (two seconds), and a fake nemo-speech.
+It logs its arguments to DIR/args; exits 1 when DIR/FAIL exists, or
+when DIR/DIARIZE_FAILS exists and it is asked for speakers; otherwise
+writes two words after -o, the second \"troponine.\"."
+  (declare (indent 0))
+  `(let* ((dir (make-temp-file "dictate-words" t))
+          (dictate-program (expand-file-name "nemo-speech" dir))
+          (dictate-model (expand-file-name "orukeet.gguf" dir))
+          (dictate-language "en")
+          (dictate-use-corrections t)
+          (dictate-vocabulary nil)
+          (dictate-vocabulary-from-corrections nil)
+          (dictate-corrections nil)
+          (dictate-filler-words nil)
+          (dictate-extra-args nil)
+          (dictate-device nil)
+          (dictate-diarization-model nil)
+          (dictate--jobs 0)
+          (wav (expand-file-name "talk.wav" dir)))
+     (unwind-protect
+         (progn
+           (with-temp-file dictate-program
+             (insert "#!/bin/sh\n"
+                     "cd " (shell-quote-argument dir) "\n"
+                     "echo \"$*\" > args\n"
+                     "[ -e FAIL ] && exit 1\n"
+                     "case \"$*\" in *--diarize*) [ -e DIARIZE_FAILS ] && exit 1 ;; esac\n"
+                     "while [ \"$1\" != -o ]; do shift; done\n"
+                     "echo '{\"words\": [{\"word\": \"Jó\", \"start\": 0, \"end\": 0.3, "
+                     "\"confidence\": 1, \"speaker\": 1}, {\"word\": \"troponine.\", "
+                     "\"start\": 0.4, \"end\": 0.9, \"confidence\": 1, \"speaker\": 2}], "
+                     "\"duration\": 1.0}' > \"$2\"\n"))
+           (set-file-modes dictate-program #o755)
+           (write-region "" nil dictate-model)
+           (call-process "ffmpeg" nil nil nil "-v" "error" "-f" "lavfi" "-i"
+                         "sine=d=2" wav)
+           ,@body)
+       (delete-directory dir t))))
+
+(defun dictate-test--words (file &rest options)
+  "Call `dictate-transcribe-words' on FILE with OPTIONS; return its result."
+  (let (result (calls 0))
+    (apply #'dictate-transcribe-words file
+           (lambda (r) (setq result r calls (1+ calls)))
+           options)
+    (should (dictate-test--wait (lambda () result) 20))
+    (accept-process-output nil 0.2)
+    (should (= calls 1))
+    result))
+
+(defun dictate-test--args (dir)
+  (with-temp-buffer (insert-file-contents (expand-file-name "args" dir))
+                    (buffer-string)))
+
+(ert-deftest dictate-test-timed-words ()
+  (skip-unless (executable-find "ffmpeg"))
+  (dictate-test--with-words
+    (let ((result (dictate-test--words wav :speakers t :corrections nil :language "hu")))
+      (should (equal (plist-get result :words)
+                     (list (dictate-test--w "Jó" 0 0.3 1)
+                           (dictate-test--w "troponine." 0.4 0.9 2))))
+      (should (equal (plist-get result :duration) 1.0))
+      (let ((args (dictate-test--args dir)))
+        (should (string-match-p "--word-times" args))
+        (should (string-match-p "--diarize" args))
+        (should (string-match-p "--language hu" args))
+        (should-not (string-match-p "--speech-context" args))))))
+
+(ert-deftest dictate-test-timed-words-corrections ()
+  (skip-unless (executable-find "ffmpeg"))
+  (dictate-test--with-words
+    (let* ((dictate-corrections '(("troponine" . "troponin")))
+           (dictate-vocabulary '("x"))
+           (result (dictate-test--words wav :corrections t)))
+      (should (equal (plist-get (cadr (plist-get result :words)) :word) "troponin."))
+      (should-not (plist-get (car (plist-get result :words)) :speaker))
+      (should (string-match-p "--speech-context x" (dictate-test--args dir))))))
+
+(ert-deftest dictate-test-timed-words-auto-language ()
+  (skip-unless (executable-find "ffmpeg"))
+  (dictate-test--with-words
+    (dictate-test--words wav :language 'auto)
+    (should-not (string-match-p "--language" (dictate-test--args dir)))))
+
+(ert-deftest dictate-test-timed-words-captures-settings ()
+  "Settings changed while it runs don't change the call."
+  (skip-unless (executable-find "ffmpeg"))
+  (dictate-test--with-words
+    (let ((dictate-corrections '(("troponine" . "troponin")))
+          (dictate-language "hu")
+          result)
+      (dictate-transcribe-words wav (lambda (r) (setq result r)))
+      (setq dictate-use-corrections nil dictate-language "en")
+      (should (dictate-test--wait (lambda () result) 20))
+      (should (equal (plist-get (cadr (plist-get result :words)) :word) "troponin."))
+      (should (string-match-p "--language hu" (dictate-test--args dir))))))
+
+(ert-deftest dictate-test-timed-words-speakers-fail ()
+  "When speakers can't be told apart, the words still come."
+  (skip-unless (executable-find "ffmpeg"))
+  (dictate-test--with-words
+    (write-region "" nil (expand-file-name "DIARIZE_FAILS" dir))
+    (let ((result (dictate-test--words wav :speakers t)))
+      (should (= (length (plist-get result :words)) 2))
+      (should-not (plist-get (car (plist-get result :words)) :speaker))
+      (should (stringp (plist-get result :speakers-error))))))
+
+(ert-deftest dictate-test-timed-words-failure-cleans-up ()
+  "A failure is reported once, and leaves no audio behind."
+  (skip-unless (executable-find "ffmpeg"))
+  (dictate-test--with-words
+    (let ((before (directory-files (dictate--audio-directory))))
+      (write-region "" nil (expand-file-name "FAIL" dir))
+      (should (stringp (plist-get (dictate-test--words wav) :error)))
+      (should (equal (directory-files (dictate--audio-directory)) before))
+      (let ((bad (expand-file-name "x.wav" dir)))
+        (write-region "not audio" nil bad)
+        (should (stringp (plist-get (dictate-test--words bad) :error))))
+      (should (equal (directory-files (dictate--audio-directory)) before)))))
+
+(ert-deftest dictate-test-timed-words-missing-file ()
+  (should-error (dictate-transcribe-words "/nonexistent.wav" #'ignore) :type 'user-error))
+
 (provide 'dictate-test)
 ;;; dictate-test.el ends here

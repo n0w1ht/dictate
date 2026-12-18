@@ -37,6 +37,7 @@ In it, ‘i’ looks a key, command, setting or topic up in the index, and
 * Transcribing a file::         Videos and recordings to text or subtitles.
 * Transcribing a meeting::      Calls as they go on, and who spoke.
 * Your own steps::              Changing each phrase, hooks.
+* For other packages::          Timed words and speakers, from Lisp.
 * Settings::                    Every option in one place.
 * Troubleshooting::             When something doesn't work.
 * Key Index::
@@ -685,7 +686,7 @@ PipeWire on GNU/Linux.  On Windows or macOS, set it to the ffmpeg
 arguments for your system's loopback device.
 
 
-File: dictate.info,  Node: Your own steps,  Next: Settings,  Prev: Transcribing a meeting,  Up: Top
+File: dictate.info,  Node: Your own steps,  Next: For other packages,  Prev: Transcribing a meeting,  Up: Top
 
 11 Your own steps
 *****************
@@ -702,9 +703,48 @@ the text to type, or ‘nil’ to drop the phrase:
 start and end of its text, in the buffer it went into.
 
 
-File: dictate.info,  Node: Settings,  Next: Troubleshooting,  Prev: Your own steps,  Up: Top
+File: dictate.info,  Node: For other packages,  Next: Settings,  Prev: Your own steps,  Up: Top
 
-12 Settings
+12 For other packages
+*********************
+
+Another package can have dictate transcribe a recording and get each
+word with its time, and who said it.  ‘dictate-transcribe-words’ runs in
+the background and calls you back once, with a plist:
+
+     (dictate-transcribe-words "~/talk.mp4"
+       (lambda (result)
+         (if (plist-get result :error)
+             (message "No words: %s" (plist-get result :error))
+           (dolist (w (plist-get result :words))
+             (message "%s at %.2f s, speaker %s"
+                      (plist-get w :word) (plist-get w :start)
+                      (plist-get w :speaker)))))
+       :language "hu" :speakers t :corrections nil)
+
+‘:language’
+     A code such as ‘"hu"’, or ‘auto’ to let the model tell; by default
+     ‘dictate-language’.
+‘:speakers’
+     Non-‘nil’ to number who speaks each word, from 1.
+‘:corrections’
+     ‘t’ or ‘nil’: make corrections, leave out fillers and favour your
+     vocabulary, or give exactly what the model heard; by default
+     ‘dictate-use-corrections’.
+
+   When it worked, the result is ‘(:words WORDS :duration SECONDS)’,
+each word a plist ‘(:word :start :end)’, with ‘:speaker’ when you asked.
+A correction that changes how many words there are shares their time
+among the words it writes.  When speakers can't be told apart, the words
+come without them and the result has ‘:speakers-error’.  When it failed,
+the result is ‘(:error MESSAGE)’.  Your settings are read when you call
+it, and the audio is kept only while it runs, in a folder only you can
+read.
+
+
+File: dictate.info,  Node: Settings,  Next: Troubleshooting,  Prev: For other packages,  Up: Top
+
+13 Settings
 ***********
 
 Change them with ‘M-x customize-group <RET> dictate <RET>’, or in your
@@ -722,7 +762,7 @@ init file.
 
 File: dictate.info,  Node: Programs and model,  Next: Recording,  Up: Settings
 
-12.1 Programs and model
+13.1 Programs and model
 =======================
 
 ‘dictate-program’
@@ -754,7 +794,7 @@ File: dictate.info,  Node: Programs and model,  Next: Recording,  Up: Settings
 
 File: dictate.info,  Node: Recording,  Next: Pauses and phrases,  Prev: Programs and model,  Up: Settings
 
-12.2 Recording
+13.2 Recording
 ==============
 
 ‘dictate-ffmpeg-program’
@@ -788,7 +828,7 @@ File: dictate.info,  Node: Recording,  Next: Pauses and phrases,  Prev: Programs
 
 File: dictate.info,  Node: Pauses and phrases,  Next: Text,  Prev: Recording,  Up: Settings
 
-12.3 Pauses and phrases
+13.3 Pauses and phrases
 =======================
 
 ‘dictate-live’
@@ -816,7 +856,7 @@ File: dictate.info,  Node: Pauses and phrases,  Next: Text,  Prev: Recording,  U
 
 File: dictate.info,  Node: Text,  Next: Commands and corrections,  Prev: Pauses and phrases,  Up: Settings
 
-12.4 Text
+13.4 Text
 =========
 
 ‘dictate-punctuation’
@@ -837,7 +877,7 @@ File: dictate.info,  Node: Text,  Next: Commands and corrections,  Prev: Pauses 
 
 File: dictate.info,  Node: Commands and corrections,  Next: Files and meetings,  Prev: Text,  Up: Settings
 
-12.5 Commands and corrections
+13.5 Commands and corrections
 =============================
 
 ‘dictate-use-corrections’
@@ -863,7 +903,7 @@ File: dictate.info,  Node: Commands and corrections,  Next: Files and meetings, 
 
 File: dictate.info,  Node: Files and meetings,  Prev: Commands and corrections,  Up: Settings
 
-12.6 Files and meetings
+13.6 Files and meetings
 =======================
 
 ‘dictate-file-format’
@@ -883,7 +923,7 @@ File: dictate.info,  Node: Files and meetings,  Prev: Commands and corrections, 
 
 File: dictate.info,  Node: Troubleshooting,  Next: Key Index,  Prev: Settings,  Up: Top
 
-13 Troubleshooting
+14 Troubleshooting
 ******************
 
 Transcripts are poor
@@ -1083,6 +1123,7 @@ Concept Index
                                                                (line  6)
 * dictate-toggle-corrections:            Corrections.          (line 33)
 * dictate-transcribe-file:               Transcribing a file.  (line  6)
+* dictate-transcribe-words:              For other packages.   (line  6)
 * dictate-use-corrections:               Corrections.          (line 33)
 * dictate-use-corrections <1>:           Commands and corrections.
                                                                (line  6)
@@ -1136,6 +1177,7 @@ Concept Index
 * subtitles:                             Transcribing a file.  (line  6)
 * tasks, by voice:                       Commands that take what you say next.
                                                                (line  6)
+* timed words:                           For other packages.   (line  6)
 * tone:                                  Commands that take what you say next.
                                                                (line 29)
 * transcribing a video:                  Transcribing a file.  (line  6)
@@ -1146,45 +1188,47 @@ Concept Index
 * voice commands:                        Built-in commands.    (line  6)
 * voice mark:                            Typing and dictating at once.
                                                                (line  6)
+* word times:                            For other packages.   (line  6)
 
 
 
 Tag Table:
 Node: Top326
-Node: Overview1808
-Node: Installing2687
-Node: Dictating5668
-Node: Starting and stopping5909
-Node: Where the text goes6855
-Node: Sentences and pauses7888
-Node: Punctuating yourself9251
-Node: Typing and dictating at once9609
-Node: Other programs10704
-Node: Voice commands13167
-Node: Built-in commands13446
-Node: Punctuation14638
-Node: Headings and lists15840
-Node: Adding your own17028
-Node: Commands that take what you say next18318
-Node: Fixing what it gets wrong20026
-Node: Corrections20291
-Node: Replaying and retranscribing22127
-Node: Vocabulary22923
-Node: Spell checking23480
-Node: Several languages24231
-Node: Transcribing a file25120
-Node: Transcribing a meeting26649
-Node: Your own steps28683
-Node: Settings29297
-Node: Programs and model29636
-Node: Recording30936
-Node: Pauses and phrases32193
-Node: Text33259
-Node: Commands and corrections34004
-Node: Files and meetings34975
-Node: Troubleshooting35694
-Node: Key Index38176
-Node: Concept Index38596
+Node: Overview1877
+Node: Installing2756
+Node: Dictating5737
+Node: Starting and stopping5978
+Node: Where the text goes6924
+Node: Sentences and pauses7957
+Node: Punctuating yourself9320
+Node: Typing and dictating at once9678
+Node: Other programs10773
+Node: Voice commands13236
+Node: Built-in commands13515
+Node: Punctuation14707
+Node: Headings and lists15909
+Node: Adding your own17097
+Node: Commands that take what you say next18387
+Node: Fixing what it gets wrong20095
+Node: Corrections20360
+Node: Replaying and retranscribing22196
+Node: Vocabulary22992
+Node: Spell checking23549
+Node: Several languages24300
+Node: Transcribing a file25189
+Node: Transcribing a meeting26718
+Node: Your own steps28752
+Node: For other packages29376
+Node: Settings31083
+Node: Programs and model31426
+Node: Recording32726
+Node: Pauses and phrases33983
+Node: Text35049
+Node: Commands and corrections35794
+Node: Files and meetings36765
+Node: Troubleshooting37484
+Node: Key Index39966
+Node: Concept Index40386
 
 End Tag Table
 
