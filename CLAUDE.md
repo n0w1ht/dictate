@@ -65,7 +65,9 @@ dictate--insert: dictate--process-text (corrections, then
   D-Bus `io.github.n0w1ht.Dictate`) backspaces plus new text, by diffing
   that buffer against what was sent. `dictate--desktop-check` starts the
   buffer afresh when the engine's key/focus serial changed. Tests fake
-  the engine through `dictate--desktop-call`.
+  the engine through `dictate--desktop-call`.  The engine's `TypePassword`
+  is for password-store-login.el (another repo): it types only into
+  password and PIN fields.
 - `dictate--transcribe` sends the phrase to the speech server
   (`;;;; Speech server`, `nemo-speech serve` on 127.0.0.1 with a key in a
   0600 file, via curl) when `dictate--server-ready-p`, else runs

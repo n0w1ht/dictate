@@ -13,6 +13,10 @@ window that has the focus:
   Type(backspaces, text) -> typed
       press Backspace that many times, then type text; a new line is
       typed as Enter.  False when no window has the focus.
+  TypePassword(text) -> typed
+      type text only if the field with the focus says it is for a
+      password or PIN; otherwise type nothing and return False.  For
+      password-store-login.el, so that a password can't land in a chat.
 
 Nothing is logged or kept.  ibus-daemon starts it with --ibus; run it
 without to try it out: it registers itself, and `ibus engine dictate`
@@ -42,6 +46,10 @@ INTERFACE = f"""
       <arg type="s" name="text" direction="in"/>
       <arg type="b" name="typed" direction="out"/>
     </method>
+    <method name="TypePassword">
+      <arg type="s" name="text" direction="in"/>
+      <arg type="b" name="typed" direction="out"/>
+    </method>
   </interface>
 </node>
 """
@@ -61,9 +69,13 @@ MODIFIER_KEYS = {
 OWN_KEYS = IBus.ModifierType.FORWARD_MASK | IBus.ModifierType.IGNORED_MASK
 
 
+PASSWORD_PURPOSES = (IBus.InputPurpose.PASSWORD, IBus.InputPurpose.PIN)
+
+
 class State:
     serial = 0       # keys pressed and focus changes so far
     focused = None   # the engine of the window with the focus
+    purpose = IBus.InputPurpose.FREE_FORM   # what its field is for
 
 
 def changed():
@@ -86,7 +98,11 @@ class DictateEngine(IBus.Engine):
     def do_focus_out(self):
         if State.focused is self:
             State.focused = None
+            State.purpose = IBus.InputPurpose.FREE_FORM
         changed()
+
+    def do_set_content_type(self, purpose, _hints):
+        State.purpose = purpose
 
     def do_enable(self):
         # Ask the program to tell us the text around the cursor.
@@ -130,6 +146,12 @@ def on_call(_connection, _sender, _path, _interface, method, params, invocation)
         if engine:
             engine.type(backspaces, text)
         invocation.return_value(GLib.Variant("(b)", (engine is not None,)))
+    elif method == "TypePassword":
+        (text,) = params.unpack()
+        typed = engine is not None and State.purpose in PASSWORD_PURPOSES
+        if typed:
+            engine.type(0, text)
+        invocation.return_value(GLib.Variant("(b)", (typed,)))
 
 
 def on_bus(connection, _name):
